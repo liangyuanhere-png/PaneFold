@@ -133,18 +133,37 @@ private struct AdjustmentRow: View {
 struct PanelView: View {
     @ObservedObject var model: AppModel
 
+    private var canArrange: Bool {
+        guard model.trusted else { return false }
+        guard model.specificWindows else { return true }
+        return !model.windowsLoading && model.windowError.isEmpty &&
+            model.choices.contains { model.isChosen($0.id) }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        let compact = model.specificWindows
+        let height = min(620, (NSScreen.screens.map(\.visibleFrame.height).min() ?? 680) - 38)
+        // Reserve space for chrome, layout, tools and transient notices before
+        // choosing how many whole rows can be visible without scrolling.
+        let notices: CGFloat = (model.detail.isEmpty ? 0 : 44)
+            + (model.cardNotice.isEmpty && !model.capturing ? 0 : 60)
+            + (model.trusted ? 0 : 40)
+        let room = height - (compact ? 438 : 445) - notices
+        let rows = min(6, Int(floor(room / WindowPicker.rowHeight)))
+        return VStack(alignment: .leading, spacing: compact ? 9 : 13) {
             header
-            if !model.trusted { permission }
-            layoutSection
-            PaneTheme.line.frame(height: 1)
-            cardsSection
+            if room < 0 || (compact && model.trusted && rows < 2) {
+                // Keep the actions visible. Never nest two vertical scroll areas.
+                ScrollView { controls(rowLimit: nil) }
+                    .frame(height: max(110, height - (compact ? 126 : 146)))
+            } else {
+                controls(rowLimit: rows)
+            }
             PaneTheme.line.frame(height: 1)
             footer
         }
         .padding(.horizontal, 17)
-        .padding(.vertical, 15)
+        .padding(.vertical, compact ? 12 : 15)
         .frame(width: 384)
         .fixedSize(horizontal: false, vertical: true)
         .background(PaneTheme.panel)
@@ -182,23 +201,17 @@ struct PanelView: View {
         }
     }
 
-    private var permission: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "lock.shield").foregroundStyle(PaneTheme.accent)
-            Text("仅排列窗口需要辅助功能权限").font(.system(size: 12))
-            Spacer()
-            Button("去授权", action: model.requestAccess)
-                .buttonStyle(.plain)
-                .foregroundStyle(PaneTheme.accent)
-                .font(.system(size: 12, weight: .semibold))
+    private func controls(rowLimit: Int?) -> some View {
+        VStack(alignment: .leading, spacing: model.specificWindows ? 9 : 13) {
+            WindowPicker(model: model, rowLimit: rowLimit)
+            layoutSection
+            PaneTheme.line.frame(height: 1)
+            cardsSection
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(PaneTheme.accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var layoutSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: model.specificWindows ? 8 : 10) {
             HStack {
                 Text("窗口布局").font(.headline).fixedSize()
                 Spacer()
@@ -315,16 +328,16 @@ struct PanelView: View {
                 .foregroundStyle(.secondary)
             Spacer()
             Button(action: model.tileNow) {
-                Text("立即排列")
+                Text(model.specificWindows ? "排列选中窗口" : "立即排列")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .frame(height: 28)
-                    .background(model.trusted ? controlBlue : Color.secondary.opacity(0.6),
+                    .background(canArrange ? controlBlue : Color.secondary.opacity(0.6),
                                 in: RoundedRectangle(cornerRadius: 8))
             }
-            .disabled(!model.trusted)
-            .help("按当前布局排列一次，即使自动排列已暂停")
+            .disabled(!canArrange)
+            .help(model.specificWindows ? "应用勾选范围并排列所选窗口" : "按当前布局排列一次，即使自动排列已暂停")
         }
         .buttonStyle(.plain)
         .font(.system(size: 12))

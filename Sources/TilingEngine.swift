@@ -8,6 +8,7 @@ struct TilingRequest {
     }
 
     let pids: Set<pid_t>
+    let selection: WindowSelection<AXWindow>
     let displays: [DisplayArea]
     let settings: Arrangement
     let automatic: Bool
@@ -34,6 +35,19 @@ final class TilingEngine: @unchecked Sendable {
         queue.async { [self] in observers.watch([]) }
     }
 
+    // This read-only pass is independent of automatic tiling. It also runs when
+    // the user has paused tiling or is still editing an unconfirmed selection.
+    @MainActor func inspect(pids: Set<pid_t>, selected: Set<AXWindow>, ticket: Operation,
+                            completion: @escaping @MainActor (WindowInventory?) -> Void) {
+        queue.async {
+            guard !ticket.isCancelled else { return }
+            let inventory = WindowInventory.read(pids: pids, selected: selected, cancelled: { ticket.isCancelled })
+            DispatchQueue.main.async {
+                if !ticket.isCancelled { completion(inventory) }
+            }
+        }
+    }
+
     @MainActor func run(_ request: TilingRequest, completion: @escaping @MainActor (TilingReport?) -> Void) {
         let ticket = generation
         queue.async { [self] in
@@ -53,7 +67,7 @@ final class TilingEngine: @unchecked Sendable {
         }
         let old = plan.groups
         var next = plan
-        next.update(candidates, displays: request.displays, settings: request.settings)
+        next.update(request.selection.filter(candidates), displays: request.displays, settings: request.settings)
         var force = false
         var swapped: Set<AXWindow> = []
         switch request.action {
@@ -102,7 +116,9 @@ final class TilingEngine: @unchecked Sendable {
         plan = next
         previousFailures = failures
         let skipped = failures.values.reduce(0, +)
-        if total == 0 { return TilingReport(status: "暂无可排列的窗口") }
+        if total == 0 {
+            return TilingReport(status: request.selection.specific ? "当前没有可排列的已选窗口" : "暂无可排列的窗口")
+        }
         return TilingReport(status: "已排列 \(total - skipped) 个窗口 · \(next.groups.count) 块屏幕",
                             detail: skipped == 0 ? "" : "\(skipped) 个窗口未能按指定尺寸排列")
     }

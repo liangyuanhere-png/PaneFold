@@ -7,6 +7,8 @@ xcrun swiftc "${flags[@]}" Sources/Geometry.swift Tests/GeometryTests.swift -o .
 .build/geometry-tests
 xcrun swiftc "${flags[@]}" Sources/{Geometry,WindowPlan,Placement}.swift Tests/WindowPlanTests.swift -o .build/plan-tests
 .build/plan-tests
+xcrun swiftc "${flags[@]}" Sources/{Geometry,WindowPlan,WindowSelection}.swift Tests/WindowSelectionTests.swift -o .build/selection-tests
+.build/selection-tests
 for name in CardStore CardGeometry; do
     xcrun swiftc "${flags[@]}" "Sources/${name}.swift" "Tests/${name}Tests.swift" -o ".build/${name}-tests"
     ".build/${name}-tests"
@@ -17,4 +19,10 @@ if [[ "${1:-}" == "--ui" ]]; then
     xcrun swiftc "${flags[@]}" Sources/{PaneTheme,CardGeometry,CardStore,CardView,CardShelf,Capture}.swift \
         Tests/CardIntegrationTests.swift -o .build/card-integration-tests
     .build/card-integration-tests
+    app_sources=()
+    for file in Sources/*.swift; do
+        if [[ "$file" != Sources/PaneFoldApp.swift ]]; then app_sources+=("$file"); fi
+    done
+    xcrun swiftc "${flags[@]}" "${app_sources[@]}" Tests/WindowPickerTests.swift -o .build/picker-tests
+    .build/picker-tests
 fi

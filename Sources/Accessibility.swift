@@ -17,11 +17,32 @@ private func unpack<T>(_ value: AnyObject, type: AXValueType, into output: inout
     return withUnsafeMutablePointer(to: &output) { AXValueGetValue(value as! AXValue, type, $0) }
 }
 
-struct AXWindow: Hashable, MovableWindow {
+// Identity and hashing use the immutable AX handle. Attribute reads/writes are
+// confined to the tiling queue, including the optional picker title lookup.
+struct AXWindow: Hashable, MovableWindow, @unchecked Sendable {
     let item: AXUIElement
 
     static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.item, rhs.item) }
     func hash(into hasher: inout Hasher) { hasher.combine(CFHash(item)) }
+
+    var pid: pid_t {
+        var pid: pid_t = 0
+        AXUIElementGetPid(item, &pid)
+        return pid
+    }
+
+    var pickerTitle: String {
+        let title = attribute(item, kAXTitleAttribute) as? String ?? ""
+        return String(title.prefix(512)).split(whereSeparator: { $0.isNewline })
+            .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // A minimized window or a window on a different Space may not be listed,
+    // but its handle is still valid. A timeout isn't evidence of closure either.
+    var isClosed: Bool {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(item, kAXRoleAttribute as CFString, &value) == .invalidUIElement
+    }
 
     var currentFrame: CGRect? {
         var point = CGPoint.zero
@@ -127,8 +148,9 @@ final class WindowObservers {
         }
         for pid in pids.subtracting(observers.keys) {
             var result: AXObserver?
-            let error = AXObserverCreate(pid, { _, _, _, _ in
-                NotificationCenter.default.post(name: .paneFoldWindowsChanged, object: nil)
+            let error = AXObserverCreate(pid, { _, element, event, _ in
+                let closed = event as String == kAXUIElementDestroyedNotification ? AXWindow(item: element) : nil
+                NotificationCenter.default.post(name: .paneFoldWindowsChanged, object: closed)
             }, &result)
             guard error == .success, let observer = result else { continue }
             let app = AXUIElementCreateApplication(pid)

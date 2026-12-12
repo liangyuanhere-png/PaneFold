@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 @main
-final class PaneFoldApp: NSObject, NSApplicationDelegate {
+final class PaneFoldApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let model = AppModel()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem!
@@ -23,6 +23,7 @@ final class PaneFoldApp: NSObject, NSApplicationDelegate {
         statusItem.button?.action = #selector(togglePanel)
         let host = NSHostingController(rootView: PanelView(model: model))
         host.sizingOptions = [.preferredContentSize]
+        popover.delegate = self
         popover.contentViewController = host
         popover.behavior = .transient
         popover.animates = true
@@ -56,6 +57,8 @@ final class PaneFoldApp: NSObject, NSApplicationDelegate {
         model.refreshPanel()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
     }
+
+    func popoverDidClose(_ notification: Notification) { model.panelClosed() }
 
     private func openSettings() {
         popover.performClose(nil)

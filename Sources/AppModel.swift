@@ -19,8 +19,8 @@ final class AppModel: NSObject, ObservableObject {
             guard started else { return }
             defaults.set(excluded, forKey: "excluded")
             refreshFront()
-            cancelPasses()
-            if enabled { schedule(force: true) }
+            resetWindowScope()
+            reloadPicker()
         }
     }
     @Published var trusted = false
@@ -30,6 +30,25 @@ final class AppModel: NSObject, ObservableObject {
     @Published var frontAppName = ""
     @Published var canExclude = false
     @Published var frontExcluded = false
+
+    @Published private var selection = WindowSelection<AXWindow>()
+    @Published var choices: [WindowChoice] = []
+    @Published var windowsLoading = false
+    @Published var windowError = ""
+    private var panelOpen = false
+    private var inventoryTicket: Operation?
+    private var inventoryRefresh: DispatchWorkItem?
+
+    var specificWindows: Bool {
+        get { selection.specific }
+        set {
+            guard newValue != selection.specific else { return }
+            selection.specific = newValue
+            resetWindowScope()
+            reloadPicker()
+        }
+    }
+    var selectionPending: Bool { selection.specific && selection.pending }
 
     @Published var cardCount = 0
     @Published var cardsHidden = false
@@ -92,6 +111,7 @@ final class AppModel: NSObject, ObservableObject {
 
     func stop() {
         started = false
+        panelClosed()
         cards.flush()
         scheduled?.cancel()
         timer?.invalidate()
@@ -117,19 +137,26 @@ final class AppModel: NSObject, ObservableObject {
         pendingForce = false
     }
 
-    private func configureAutomatic() {
+    private func resetWindowScope() {
+        guard started else { return }
         cancelPasses()
         detail = shortcutWarning
-        timer?.invalidate()
         updateIcon?()
         if !trusted {
             status = "等待辅助功能授权"
+        } else if !selection.canArrange {
+            status = selection.selected.isEmpty ? "请选择要排列的窗口" : "等待确认选择"
         } else if enabled {
             status = "正在获取窗口…"
             schedule(force: true)
         } else {
             status = "已暂停自动排列"
         }
+    }
+
+    private func configureAutomatic() {
+        resetWindowScope()
+        timer?.invalidate()
         let interval: TimeInterval = trusted ? 6 : 2
         let timer = Timer(timeInterval: interval, target: self, selector: #selector(reconcile),
                           userInfo: nil, repeats: true)
@@ -142,6 +169,93 @@ final class AppModel: NSObject, ObservableObject {
         refreshFront()
         refreshLogin()
         updateAccess()
+        panelOpen = true
+        refreshWindows()
+    }
+
+    func panelClosed() {
+        panelOpen = false
+        reloadPicker()
+    }
+
+    private func reloadPicker() {
+        inventoryTicket?.cancel()
+        inventoryTicket = nil
+        inventoryRefresh?.cancel()
+        inventoryRefresh = nil
+        // Only retain titles and icons while this picker is actually visible.
+        choices = []
+        windowsLoading = false
+        windowError = ""
+        refreshWindows()
+    }
+
+    private var pickerVisible: Bool { panelOpen && specificWindows && trusted }
+
+    func refreshWindows() {
+        guard pickerVisible else { return }
+        inventoryRefresh?.cancel()
+        inventoryTicket?.cancel()
+        inventoryTicket = nil
+        fetchWindows(showProgress: true)
+    }
+
+    private func schedulePickerRefresh() {
+        guard pickerVisible else { return }
+        inventoryRefresh?.cancel()
+        let item = DispatchWorkItem { [weak self] in self?.fetchWindows(showProgress: false) }
+        inventoryRefresh = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
+
+    private func fetchWindows(showProgress: Bool) {
+        guard pickerVisible, inventoryTicket == nil else { return }
+        let ticket = Operation()
+        inventoryTicket = ticket
+        if showProgress { windowsLoading = true }
+        let pids = Set(eligibleApps.map(\.processIdentifier))
+        engine.inspect(pids: pids, selected: selection.selected, ticket: ticket) { [weak self] result in
+            guard let self, self.pickerVisible, self.inventoryTicket === ticket else { return }
+            self.inventoryTicket = nil
+            self.windowsLoading = false
+            guard let result else {
+                self.choices = []
+                self.windowError = "暂时无法读取窗口，请点刷新重试"
+                return
+            }
+            self.windowError = ""
+            self.forgetWindows(result.closed)
+            let listed = Set(result.entries.map(\.pid))
+            let apps = Dictionary(uniqueKeysWithValues: self.eligibleApps.filter {
+                listed.contains($0.processIdentifier)
+            }.map { app in
+                let icon = app.icon ?? WindowInventory.Application.bundledIcon(at: app.bundleURL)
+                return (app.processIdentifier, WindowInventory.Application(name: app.localizedName ?? "应用", icon: icon))
+            })
+            self.choices = result.choices(apps: apps, displays: self.displays, previous: self.choices)
+        }
+    }
+
+    func isChosen(_ id: AXWindow) -> Bool { selection.selected.contains(id) }
+
+    func toggleWindow(_ id: AXWindow) {
+        guard specificWindows, choices.contains(where: { $0.id == id }) else { return }
+        selection.toggle(id)
+        resetWindowScope()
+    }
+
+    func toggleAllWindows() {
+        guard specificWindows, !choices.isEmpty else { return }
+        selection.toggleAll(choices.map(\.id))
+        resetWindowScope()
+    }
+
+    private func forgetWindows(_ keys: Set<AXWindow>) {
+        guard !keys.isEmpty else { return }
+        choices.removeAll { keys.contains($0.id) }
+        guard !selection.selected.isDisjoint(with: keys) else { return }
+        selection.forget(keys)
+        if specificWindows && selection.selected.isEmpty { resetWindowScope() }
     }
 
     private func updateAccess(force: Bool = false) {
@@ -153,6 +267,7 @@ final class AppModel: NSObject, ObservableObject {
         let failed = shortcuts.register(tiling: current) { [weak self] action in self?.handle(action) }
         if !failed.isEmpty { shortcutWarning = "快捷键不可用 " + failed.joined(separator: "、") }
         configureAutomatic()
+        reloadPicker()
     }
 
     func requestAccess() {
@@ -167,15 +282,23 @@ final class AppModel: NSObject, ObservableObject {
 
     @objc private func reconcile() {
         updateAccess()
+        schedulePickerRefresh()
         if trusted && enabled { schedule() }
     }
 
     @objc private func windowsChanged(_ event: Notification) {
+        if let closed = event.object as? AXWindow { forgetWindows([closed]) }
+        schedulePickerRefresh()
         if event.name == NSApplication.didChangeScreenParametersNotification { cards.reposition() }
         if enabled && trusted { schedule() }
     }
 
     @objc private func workspaceChanged(_ notification: Notification) {
+        if notification.name == NSWorkspace.didTerminateApplicationNotification,
+           let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+            forgetWindows(selection.selected.filter { $0.pid == app.processIdentifier })
+        }
+        schedulePickerRefresh()
         refreshFront()
         if notification.name == NSWorkspace.didActivateApplicationNotification { updateAccess() }
         if enabled && trusted { schedule() }
@@ -202,7 +325,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func schedule(force: Bool = false) {
-        guard started, enabled, trusted else { return }
+        guard started, enabled, trusted, selection.canArrange else { return }
         pendingForce = pendingForce || force
         if outstanding > 0 { pendingChange = true; return }
         scheduled?.cancel()
@@ -222,26 +345,36 @@ final class AppModel: NSObject, ObservableObject {
         guard started else { return }
         updateAccess()
         guard trusted else { requestAccess(); return }
+        guard selection.apply() else { status = "请选择要排列的窗口"; return }
         scheduled?.cancel()
         pendingForce = false
         status = "正在排列…"
         submit(.arrange)
     }
 
-    private func submit(_ action: TilingRequest.Action) {
-        guard let first = NSScreen.screens.first else { return }
-        let displays: [DisplayArea] = NSScreen.screens.compactMap { screen in
+    private var displays: [DisplayArea] {
+        let screens = NSScreen.screens
+        guard let first = screens.first else { return [] }
+        return screens.compactMap { screen in
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
             else { return nil }
             return DisplayArea(id: number.uint32Value,
                 bounds: DisplayArea.topLeft(screen.frame, primaryTop: first.frame.maxY),
                 usable: DisplayArea.topLeft(screen.visibleFrame, primaryTop: first.frame.maxY))
         }
-        let apps = workspace.runningApplications.filter {
+    }
+
+    private var eligibleApps: [NSRunningApplication] {
+        workspace.runningApplications.filter {
             $0.activationPolicy == .regular && $0.processIdentifier != getpid() &&
             !$0.isHidden && !$0.isTerminated && excluded[$0.bundleIdentifier ?? ""] == nil
         }
-        let request = TilingRequest(pids: Set(apps.map(\.processIdentifier)), displays: displays,
+    }
+
+    private func submit(_ action: TilingRequest.Action) {
+        let displays = self.displays
+        guard !displays.isEmpty, selection.canArrange else { return }
+        let request = TilingRequest(pids: Set(eligibleApps.map(\.processIdentifier)), selection: selection, displays: displays,
             settings: Arrangement(layout: layout, gap: gap, mainRatio: mainRatio), automatic: enabled, action: action)
         outstanding += 1
         engine.run(request) { [weak self] report in
@@ -280,7 +413,7 @@ final class AppModel: NSObject, ObservableObject {
         case .leftMain: layout = .leftMain
         case .rightMain: layout = .rightMain
         }
-        tileNow()
+        if selection.canArrange { tileNow() }
     }
 
     func captureCard(ocr: Bool) {

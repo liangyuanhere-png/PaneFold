@@ -6,6 +6,16 @@ struct WindowChoice: Identifiable {
     let title: String
     let icon: NSImage?
     let display: String
+    var isMinimized = false
+    var isHidden = false
+    var isOnScreen = true
+
+    var status: String {
+        if isHidden && isMinimized { return "隐藏 · 最小化" }
+        if isMinimized { return "已最小化" }
+        if isHidden { return "已隐藏" }
+        return isOnScreen ? "" : "未在当前桌面"
+    }
 }
 
 struct WindowInventory: Sendable {
@@ -14,19 +24,42 @@ struct WindowInventory: Sendable {
         let pid: pid_t
         let frame: CGRect
         let title: String
+        var isMinimized = false
+        var isHidden = false
+        var isOnScreen = true
     }
 
     let entries: [Entry]
     let closed: Set<AXWindow>
 
-    static func read(pids: Set<pid_t>, selected: Set<AXWindow>, cancelled: () -> Bool) -> Self? {
-        guard AXIsProcessTrusted(),
-              let visible = AXWindow.visibleWindows(pids: pids, cancelled: cancelled) else { return nil }
+    static func read(pids: Set<pid_t>, hidden: Set<pid_t>, selected: Set<AXWindow>,
+                     cancelled: () -> Bool) -> Self? {
+        guard AXIsProcessTrusted() else { return nil }
+        // WindowServer is used only for front-to-back ordering and the Space hint.
+        // AX also exposes minimized and hidden windows with no usable frame.
+        let visible = AXWindow.onScreenFrames(pids: pids) ?? []
         var entries = [Entry]()
-        for (window, frame) in visible {
+        var seen = Set<AXWindow>()
+        for pid in pids.sorted() {
             if cancelled() { return nil }
-            entries.append(Entry(id: window, pid: window.pid, frame: frame, title: window.pickerTitle))
+            for window in AXWindow.windows(for: pid) {
+                if cancelled() { return nil }
+                guard seen.insert(window).inserted, window.isOrdinary else { continue }
+                entries.append(Entry(id: window, pid: pid, frame: window.currentFrame ?? .null,
+                                     title: window.pickerTitle, isMinimized: window.isMinimized,
+                                     isHidden: hidden.contains(pid), isOnScreen: false))
+            }
         }
+        var ordered = [Entry]()
+        for (pid, frame) in visible {
+            guard let i = entries.firstIndex(where: {
+                $0.pid == pid && !$0.isHidden && !$0.isMinimized && $0.frame.matches(frame, tolerance: 2)
+            }) else { continue }
+            var item = entries.remove(at: i)
+            item.isOnScreen = true
+            ordered.append(item)
+        }
+        entries = ordered + entries
         var closed = Set<AXWindow>()
         for missing in selected.subtracting(entries.map(\.id)) {
             if cancelled() { return nil }
@@ -67,9 +100,13 @@ struct WindowInventory: Sendable {
         var seen = [Label: Int]()
         return ordered.compactMap { entry in
             let key = label(for: entry)
-            guard let app = apps[key.pid],
-                  let screen = DisplayArea.owner(of: entry.frame, on: displays),
-                  let index = displays.firstIndex(of: screen) else { return nil }
+            guard let app = apps[key.pid] else { return nil }
+            var display = ""
+            if displays.count > 1, !entry.frame.isEmpty, !entry.frame.isInfinite,
+               let screen = DisplayArea.owner(of: entry.frame, on: displays),
+               let index = displays.firstIndex(of: screen) {
+                display = "屏幕 \(index + 1)"
+            }
             seen[key, default: 0] += 1
             let number = seen[key, default: 1]
             let title: String
@@ -81,7 +118,8 @@ struct WindowInventory: Sendable {
                 title = key.title
             }
             return WindowChoice(id: entry.id, appName: app.name, title: title, icon: app.icon,
-                                display: displays.count > 1 ? "屏幕 \(index + 1)" : "")
+                                display: display, isMinimized: entry.isMinimized,
+                                isHidden: entry.isHidden, isOnScreen: entry.isOnScreen)
         }
     }
 }

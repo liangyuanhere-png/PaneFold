@@ -4,6 +4,7 @@ struct TilingRequest {
     enum Action {
         case reconcile
         case arrange
+        case restoreSelected(Set<AXWindow>)
         case swap(pid_t, Direction)
     }
 
@@ -37,11 +38,11 @@ final class TilingEngine: @unchecked Sendable {
 
     // This read-only pass is independent of automatic tiling. It also runs when
     // the user has paused tiling or is still editing an unconfirmed selection.
-    @MainActor func inspect(pids: Set<pid_t>, selected: Set<AXWindow>, ticket: Operation,
+    @MainActor func inspect(pids: Set<pid_t>, hidden: Set<pid_t>, selected: Set<AXWindow>, ticket: Operation,
                             completion: @escaping @MainActor (WindowInventory?) -> Void) {
         queue.async {
             guard !ticket.isCancelled else { return }
-            let inventory = WindowInventory.read(pids: pids, selected: selected, cancelled: { ticket.isCancelled })
+            let inventory = WindowInventory.read(pids: pids, hidden: hidden, selected: selected, cancelled: { ticket.isCancelled })
             DispatchQueue.main.async {
                 if !ticket.isCancelled { completion(inventory) }
             }
@@ -53,25 +54,49 @@ final class TilingEngine: @unchecked Sendable {
         queue.async { [self] in
             guard !ticket.isCancelled else { return }
             let result = perform(request, cancelled: { ticket.isCancelled })
-            if !ticket.isCancelled { observers.watch(request.automatic ? request.pids : []) }
             DispatchQueue.main.async {
                 if !ticket.isCancelled { completion(result) }
             }
+            if !ticket.isCancelled { observers.watch(request.automatic ? request.pids : []) }
         }
     }
 
     private func perform(_ request: TilingRequest, cancelled: () -> Bool) -> TilingReport? {
         guard AXIsProcessTrusted() else { return TilingReport(status: "等待辅助功能授权") }
-        guard let candidates = AXWindow.visibleWindows(pids: request.pids, cancelled: cancelled) else {
-            return TilingReport(status: "暂时无法获取窗口", detail: "请稍后再试")
+        var requested: Set<AXWindow>?
+        var waiting = Set<AXWindow>()
+        if case .restoreSelected(let picked) = request.action {
+            requested = picked
+            waiting = WindowRestoration.request(
+                picked, selection: request.selection, eligible: request.pids,
+                hidden: { NSRunningApplication(processIdentifier: $0)?.isHidden == true },
+                unhide: { NSRunningApplication(processIdentifier: $0)?.unhide() == true },
+                cancelled: cancelled
+            )
         }
+
+        // Dock animation and app unhiding are asynchronous. Wait on this worker
+        // only, never the main thread. Read fresh positions after restoration.
+        let deadline = ProcessInfo.processInfo.systemUptime + 1.6
+        var candidates: [(AXWindow, CGRect)] = []
+        repeat {
+            guard !cancelled() else { return nil }
+            guard let visible = AXWindow.visibleWindows(pids: request.pids, cancelled: cancelled) else {
+                return TilingReport(status: "暂时无法获取窗口", detail: "请稍后再试")
+            }
+            candidates = request.selection.filter(visible)
+            if let requested { candidates.removeAll { !requested.contains($0.0) } }
+            if waiting.isSubset(of: candidates.map(\.0)) { break }
+            Thread.sleep(forTimeInterval: 0.08)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        guard !cancelled() else { return nil }
         let old = plan.groups
         var next = plan
-        next.update(request.selection.filter(candidates), displays: request.displays, settings: request.settings)
+        next.update(candidates, displays: request.displays, settings: request.settings)
         var force = false
         var swapped: Set<AXWindow> = []
         switch request.action {
-        case .arrange:
+        case .arrange, .restoreSelected:
             force = true
         case .swap(let pid, let direction):
             guard let key = AXWindow.focused(pid: pid),
@@ -116,10 +141,12 @@ final class TilingEngine: @unchecked Sendable {
         plan = next
         previousFailures = failures
         let skipped = failures.values.reduce(0, +)
-        if total == 0 {
-            return TilingReport(status: request.selection.specific ? "当前没有可排列的已选窗口" : "暂无可排列的窗口")
-        }
-        return TilingReport(status: "已排列 \(total - skipped) 个窗口 · \(next.groups.count) 块屏幕",
-                            detail: skipped == 0 ? "" : "\(skipped) 个窗口未能按指定尺寸排列")
+        let missing = max(0, (requested?.count ?? total) - total)
+        var notes = [String]()
+        if missing > 0 { notes.append("\(missing) 个窗口未能恢复或排列，请检查所在桌面及窗口限制。") }
+        if skipped > 0 { notes.append("\(skipped) 个窗口无法调整到目标尺寸。") }
+        let status = total > 0 ? "已排列 \(total - skipped) 个窗口 · \(next.groups.count) 块屏幕"
+            : (request.selection.specific ? "当前没有可排列的已选窗口" : "暂无可排列的窗口")
+        return TilingReport(status: status, detail: notes.joined())
     }
 }

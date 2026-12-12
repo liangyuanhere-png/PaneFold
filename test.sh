@@ -9,6 +9,8 @@ xcrun swiftc "${flags[@]}" Sources/{Geometry,WindowPlan,Placement}.swift Tests/W
 .build/plan-tests
 xcrun swiftc "${flags[@]}" Sources/{Geometry,WindowPlan,WindowSelection}.swift Tests/WindowSelectionTests.swift -o .build/selection-tests
 .build/selection-tests
+xcrun swiftc "${flags[@]}" Sources/{WindowSelection,WindowRestoration}.swift Tests/WindowRestorationTests.swift -o .build/restore-tests
+.build/restore-tests
 for name in CardStore CardGeometry; do
     xcrun swiftc "${flags[@]}" "Sources/${name}.swift" "Tests/${name}Tests.swift" -o ".build/${name}-tests"
     ".build/${name}-tests"

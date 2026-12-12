@@ -19,7 +19,7 @@ private func unpack<T>(_ value: AnyObject, type: AXValueType, into output: inout
 
 // Identity and hashing use the immutable AX handle. Attribute reads/writes are
 // confined to the tiling queue, including the optional picker title lookup.
-struct AXWindow: Hashable, MovableWindow, @unchecked Sendable {
+struct AXWindow: MovableWindow, RestorableWindow, @unchecked Sendable {
     let item: AXUIElement
 
     static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.item, rhs.item) }
@@ -49,19 +49,50 @@ struct AXWindow: Hashable, MovableWindow, @unchecked Sendable {
         var size = CGSize.zero
         let names = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
         var values: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(item, names, [], &values) == .success,
-              let parts = values as? [AnyObject], parts.count == 2,
-              unpack(parts[0], type: .cgPoint, into: &point),
-              unpack(parts[1], type: .cgSize, into: &size),
+        if AXUIElementCopyMultipleAttributeValues(item, names, [], &values) == .success,
+           let parts = values as? [AnyObject], parts.count == 2,
+           unpack(parts[0], type: .cgPoint, into: &point),
+           unpack(parts[1], type: .cgSize, into: &size), size.width > 0, size.height > 0 {
+            return CGRect(origin: point, size: size)
+        }
+        // Some AX providers only support individual attribute reads.
+        guard let position = attribute(item, kAXPositionAttribute),
+              let dimensions = attribute(item, kAXSizeAttribute),
+              unpack(position, type: .cgPoint, into: &point),
+              unpack(dimensions, type: .cgSize, into: &size),
               size.width > 0, size.height > 0 else { return nil }
         return CGRect(origin: point, size: size)
     }
 
+    var isOrdinary: Bool {
+        guard attribute(item, "AXFullScreen") as? Bool != true,
+              attribute(item, kAXModalAttribute) as? Bool != true else { return false }
+        let subrole = attribute(item, kAXSubroleAttribute) as? String
+        if subrole == kAXStandardWindowSubrole { return true }
+        // Some applications omit a subrole on their normal document windows.
+        guard subrole == nil || subrole == kAXUnknownSubrole else { return false }
+        return attribute(item, kAXRoleAttribute) as? String == kAXWindowRole &&
+               attribute(item, kAXMinimizeButtonAttribute) != nil
+    }
+
+    var isMinimized: Bool { attribute(item, kAXMinimizedAttribute) as? Bool == true }
+
+    func unminimize() -> Bool {
+        AXUIElementSetAttributeValue(item, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+    }
+
     var tileable: Bool {
-        guard attribute(item, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
-              attribute(item, kAXMinimizedAttribute) as? Bool == false,
-              attribute(item, "AXFullScreen") as? Bool != true else { return false }
-        return editable(item, kAXSizeAttribute) && editable(item, kAXPositionAttribute)
+        isOrdinary && !isMinimized && editable(item, kAXSizeAttribute) && editable(item, kAXPositionAttribute)
+    }
+
+    static func windows(for pid: pid_t) -> [Self] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let items = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { return [] }
+        return items.map { item in
+            AXUIElementSetMessagingTimeout(item, 0.25)
+            return Self(item: item)
+        }
     }
 
     func setOrigin(_ point: CGPoint) -> Bool {
@@ -85,7 +116,7 @@ struct AXWindow: Hashable, MovableWindow, @unchecked Sendable {
     }
 
     // Use only the owner, level and rectangle of on-screen windows. No images or titles.
-    static func visibleWindows(pids: Set<pid_t>, cancelled: () -> Bool) -> [(Self, CGRect)]? {
+    static func onScreenFrames(pids: Set<pid_t>) -> [(pid_t, CGRect)]? {
         guard let entries = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                        kCGNullWindowID) as? [[String: Any]] else { return nil }
         var visible: [(pid_t, CGRect)] = []
@@ -97,16 +128,16 @@ struct AXWindow: Hashable, MovableWindow, @unchecked Sendable {
             visible.append((pid, rect))
         }
 
+        return visible
+    }
+
+    static func visibleWindows(pids: Set<pid_t>, cancelled: () -> Bool) -> [(Self, CGRect)]? {
+        guard let visible = onScreenFrames(pids: pids) else { return nil }
         var pool: [pid_t: [(Self, CGRect)]] = [:]
         for pid in Set(visible.map(\.0)) {
             if cancelled() { return nil }
-            let app = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(app, 0.25)
-            guard let items = attribute(app, kAXWindowsAttribute) as? [AXUIElement] else { continue }
-            for item in items {
+            for window in windows(for: pid) {
                 if cancelled() { return nil }
-                AXUIElementSetMessagingTimeout(item, 0.25)
-                let window = Self(item: item)
                 if window.tileable, let rect = window.currentFrame {
                     pool[pid, default: []].append((window, rect))
                 }

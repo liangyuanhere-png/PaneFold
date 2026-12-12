@@ -25,6 +25,7 @@ struct WindowPickerTests {
         let list = WindowInventory(entries: rows, closed: []).choices(apps: apps, displays: screens, previous: [])
         precondition(list.map(\.title) == ["1 · Example", "2 · Example", "窗口 1", "窗口 2"])
         precondition(list.map(\.display) == ["屏幕 1", "屏幕 2", "屏幕 1", "屏幕 1"])
+        precondition(list.allSatisfy { $0.status.isEmpty && !$0.isHidden && !$0.isMinimized })
         let reordered = WindowInventory(entries: rows.reversed(), closed: [])
             .choices(apps: apps, displays: screens, previous: list)
         precondition(reordered.map(\.id) == list.map(\.id))
@@ -52,8 +53,76 @@ struct WindowPickerTests {
         model.specificWindows = true
         precondition(model.isChosen(ids[0]) && model.selectionPending)
 
+        // A missing frame or a window on another desktop cannot identify a
+        // display, but neither condition makes the window ineligible for picking.
+        let outside = primary.offsetBy(dx: 3000, dy: 0)
+        let mixed = [
+            Entry(id: ids[0], pid: 21, frame: primary, title: "Browser"),
+            Entry(id: ids[1], pid: 21, frame: .zero, title: "Browser", isMinimized: true, isOnScreen: false),
+            Entry(id: ids[2], pid: 31, frame: .null, title: "Notes", isHidden: true, isOnScreen: false),
+            Entry(id: ids[3], pid: 31, frame: left, title: "Draft", isMinimized: true,
+                  isHidden: true, isOnScreen: false),
+            Entry(id: ids[4], pid: 45, frame: .zero, title: "Excluded", isHidden: true, isOnScreen: false),
+            Entry(id: ids[5], pid: 21, frame: outside, title: "Other", isOnScreen: false),
+            Entry(id: ids[6], pid: 21, frame: .zero, title: "Unknown", isOnScreen: false),
+            Entry(id: ids[7], pid: 21, frame: outside, title: "Tab", isMinimized: true, isOnScreen: false),
+            Entry(id: ids[8], pid: 31, frame: outside, title: "Hidden", isHidden: true, isOnScreen: false),
+            Entry(id: ids[9], pid: 21, frame: left, title: "Visible")
+        ]
+        let inventory = WindowInventory(entries: mixed, closed: [])
+        let choices = inventory.choices(apps: apps, displays: screens, previous: [])
+        let byID = Dictionary(uniqueKeysWithValues: choices.map { ($0.id, $0) })
+        precondition(Set(byID.keys) == Set(ids).subtracting([ids[4]]))
+        for index in [1, 7] {
+            let item = byID[ids[index]]!
+            precondition(item.isMinimized && !item.isHidden && item.status.contains("最小化"))
+        }
+        for index in [2, 8] {
+            let item = byID[ids[index]]!
+            precondition(item.isHidden && !item.isMinimized && item.status.contains("隐藏"))
+        }
+        for index in [5, 6] {
+            let item = byID[ids[index]]!
+            precondition(!item.isHidden && !item.isMinimized && item.status.contains("桌面"))
+        }
+        let both = byID[ids[3]]!
+        precondition(both.isHidden && both.isMinimized && !both.status.isEmpty)
+        precondition(byID[ids[0]]?.display == "屏幕 1" && byID[ids[9]]?.display == "屏幕 2")
+        for index in [1, 2, 5, 6, 7, 8] { precondition(byID[ids[index]]?.display == "") }
+        let single = inventory.choices(apps: apps, displays: [screens[0]], previous: choices)
+        precondition(single.count == choices.count && single.allSatisfy { $0.display.isEmpty })
+
+        model.choices = choices
+        model.toggleWindow(ids[0])
+        for index in [1, 2, 5] {
+            model.toggleWindow(ids[index])
+            precondition(model.isChosen(ids[index]))
+        }
+        precondition([0, 3, 4, 6, 7, 8, 9].allSatisfy { !model.isChosen(ids[$0]) })
+        model.toggleWindow(ids[4])
+        precondition(!model.isChosen(ids[4]))
+
+        // Restoring, unhiding or moving a window changes its label, not its identity.
+        var restored = mixed
+        restored[1] = Entry(id: ids[1], pid: 21, frame: left, title: "Restored")
+        restored[2] = Entry(id: ids[2], pid: 31, frame: primary, title: "Notes")
+        restored[5] = Entry(id: ids[5], pid: 21, frame: primary, title: "Other")
+        model.choices = WindowInventory(entries: restored.reversed(), closed: [])
+            .choices(apps: apps, displays: screens, previous: choices)
+        precondition(model.choices.map(\.id) == choices.map(\.id))
+        for index in [1, 2, 5] {
+            let updated = model.choices.first { $0.id == ids[index] }!
+            precondition(updated.status.isEmpty && !updated.isMinimized && !updated.isHidden)
+            precondition(updated.display == (index == 1 ? "屏幕 2" : "屏幕 1"))
+            precondition(model.isChosen(updated.id))
+        }
+        model.toggleAllWindows()
+        precondition(choices.allSatisfy { model.isChosen($0.id) } && !model.isChosen(ids[4]))
+        model.toggleAllWindows()
+        precondition(ids.allSatisfy { !model.isChosen($0) })
+
         // Exercise the populated, scrolling, denied, loading, failure and empty states.
-        model.choices = ids.map { WindowChoice(id: $0, appName: "Browser", title: "Example", icon: nil, display: "") }
+        model.choices = choices
         @MainActor func checkSize() {
             let size = NSHostingView(rootView: PanelView(model: model)).fittingSize
             precondition(size.width == 384 && size.height > 100 && size.height <= 620)

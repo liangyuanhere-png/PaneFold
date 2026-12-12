@@ -213,8 +213,10 @@ final class AppModel: NSObject, ObservableObject {
         let ticket = Operation()
         inventoryTicket = ticket
         if showProgress { windowsLoading = true }
-        let pids = Set(eligibleApps.map(\.processIdentifier))
-        engine.inspect(pids: pids, selected: selection.selected, ticket: ticket) { [weak self] result in
+        let apps = eligibleApps
+        let pids = Set(apps.map(\.processIdentifier))
+        let hidden = Set(apps.filter(\.isHidden).map(\.processIdentifier))
+        engine.inspect(pids: pids, hidden: hidden, selected: selection.selected, ticket: ticket) { [weak self] result in
             guard let self, self.pickerVisible, self.inventoryTicket === ticket else { return }
             self.inventoryTicket = nil
             self.windowsLoading = false
@@ -341,15 +343,26 @@ final class AppModel: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.23, execute: item)
     }
 
-    func tileNow() {
+    func tileNow() { arrangeNow(fromPicker: specificWindows) }
+
+    private func arrangeNow(fromPicker: Bool) {
         guard started else { return }
         updateAccess()
         guard trusted else { requestAccess(); return }
-        guard selection.apply() else { status = "请选择要排列的窗口"; return }
+        let picked = fromPicker ? choices.filter { isChosen($0.id) } : []
+        guard (!fromPicker || !picked.isEmpty), selection.apply() else {
+            status = "请选择要排列的窗口"
+            return
+        }
         scheduled?.cancel()
         pendingForce = false
-        status = "正在排列…"
-        submit(.arrange)
+        if fromPicker {
+            status = picked.contains { $0.isHidden || $0.isMinimized } ? "正在恢复并排列窗口…" : "正在排列…"
+            submit(.restoreSelected(Set(picked.map(\.id))))
+        } else {
+            status = "正在排列…"
+            submit(.arrange)
+        }
     }
 
     private var displays: [DisplayArea] {
@@ -367,19 +380,27 @@ final class AppModel: NSObject, ObservableObject {
     private var eligibleApps: [NSRunningApplication] {
         workspace.runningApplications.filter {
             $0.activationPolicy == .regular && $0.processIdentifier != getpid() &&
-            !$0.isHidden && !$0.isTerminated && excluded[$0.bundleIdentifier ?? ""] == nil
+            !$0.isTerminated && excluded[$0.bundleIdentifier ?? ""] == nil
         }
     }
 
     private func submit(_ action: TilingRequest.Action) {
         let displays = self.displays
         guard !displays.isEmpty, selection.canArrange else { return }
-        let request = TilingRequest(pids: Set(eligibleApps.map(\.processIdentifier)), selection: selection, displays: displays,
+        let apps = eligibleApps
+        let pids: Set<pid_t>
+        if case .restoreSelected(let picked) = action {
+            pids = Set(apps.map(\.processIdentifier)).intersection(picked.map(\.pid))
+        } else {
+            pids = Set(apps.filter { !$0.isHidden }.map(\.processIdentifier))
+        }
+        let request = TilingRequest(pids: pids, selection: selection, displays: displays,
             settings: Arrangement(layout: layout, gap: gap, mainRatio: mainRatio), automatic: enabled, action: action)
         outstanding += 1
         engine.run(request) { [weak self] report in
             guard let self else { return }
             self.outstanding -= 1
+            if case .restoreSelected = action { self.schedulePickerRefresh() }
             if let report {
                 self.status = report.status
                 self.detail = [report.detail, self.shortcutWarning].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -413,7 +434,7 @@ final class AppModel: NSObject, ObservableObject {
         case .leftMain: layout = .leftMain
         case .rightMain: layout = .rightMain
         }
-        if selection.canArrange { tileNow() }
+        if selection.canArrange { arrangeNow(fromPicker: false) }
     }
 
     func captureCard(ocr: Bool) {

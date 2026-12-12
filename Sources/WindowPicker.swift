@@ -7,9 +7,7 @@ struct WindowPicker: View {
     let rowLimit: Int?
     static let rowHeight: CGFloat = 30
 
-    private var selected: Int {
-        model.choices.reduce(0) { $0 + (model.isChosen($1.id) ? 1 : 0) }
-    }
+    private let hiddenNotice = "恢复隐藏应用时，同一应用的其他窗口也可能显示"
 
     var body: some View {
         VStack(spacing: 8) {
@@ -56,7 +54,7 @@ struct WindowPicker: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
-        .help(specific ? "只排列勾选的窗口，其他窗口保持原位" : "排列所有符合条件的窗口，保留应用排除规则")
+        .help(specific ? "勾选要排列的窗口，也可选择最小化或已隐藏的窗口" : "排列所有符合条件的窗口，保留应用排除规则")
     }
 
     private var permission: some View {
@@ -76,16 +74,25 @@ struct WindowPicker: View {
     }
 
     private var actions: some View {
-        let count = selected
+        let chosen = model.choices.filter { model.isChosen($0.id) }
+        let count = chosen.count
         let total = model.choices.count
         return HStack(spacing: 9) {
-            Text("已选 \(count) / \(total)")
+            Text("已选 \(count) / \(total)").fixedSize()
                 .font(.system(size: 12, weight: .medium))
                 .monospacedDigit()
             if model.selectionPending && count > 0 && model.windowError.isEmpty {
                 Text("点「排列选中窗口」生效")
+                    .lineLimit(1).minimumScaleFactor(0.8)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+            }
+            if chosen.contains(where: \.isHidden) {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(PaneTheme.violet)
+                    .frame(width: 17, height: 21)
+                    .help(hiddenNotice)
+                    .accessibilityLabel(hiddenNotice)
             }
             Spacer(minLength: 0)
             Button(total > 0 && count == total ? "取消全选" : "全选", action: model.toggleAllWindows)
@@ -113,10 +120,10 @@ struct WindowPicker: View {
             message(model.windowError, icon: "exclamationmark.triangle", error: true)
         } else if model.choices.isEmpty {
             if model.windowsLoading {
-                message("正在读取当前桌面的窗口…", icon: "rectangle.stack")
+                message("正在读取可选窗口…", icon: "rectangle.stack")
             } else {
-                message("当前桌面没有可排列的窗口", icon: "rectangle.dashed")
-                    .help("全屏、最小化和已排除的应用窗口不会显示在列表中")
+                message("暂无可排列的窗口", icon: "rectangle.dashed")
+                    .help("打开普通应用窗口后点刷新，或在设置中检查排除列表")
             }
         } else {
             let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -156,9 +163,29 @@ struct WindowPicker: View {
         }
     }
 
+    // Stack metadata rather than making the title compete with both labels.
+    private func badges(_ window: WindowChoice) -> some View {
+        let ink = window.isHidden ? PaneTheme.violet : PaneTheme.accent
+        return VStack(alignment: .trailing, spacing: 0) {
+            if !window.status.isEmpty {
+                Text(window.status)
+                    .foregroundStyle(ink)
+                    .padding(.horizontal, 5)
+                    .frame(height: 15)
+                    .background(ink.opacity(0.11), in: RoundedRectangle(cornerRadius: 4))
+            }
+            if !window.display.isEmpty {
+                Text(window.display)
+                    .foregroundStyle(window.status.isEmpty ? PaneTheme.accent : Color.secondary)
+            }
+        }
+        .font(.system(size: 10, weight: .medium))
+        .fixedSize()
+    }
+
     private func row(_ window: WindowChoice) -> some View {
         let chosen = model.isChosen(window.id)
-        let description = [window.appName, window.title, window.display]
+        let description = [window.appName, window.title, window.status, window.display]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         return Button {
             model.toggleWindow(window.id)
@@ -175,17 +202,14 @@ struct WindowPicker: View {
                 }
                 Text(window.appName)
                     .font(.system(size: 12, weight: .medium))
-                    .frame(maxWidth: 92, alignment: .leading)
+                    .frame(maxWidth: 82, alignment: .leading)
                     .layoutPriority(1)
                 Text(window.title)
                     .truncationMode(.middle)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if !window.display.isEmpty {
-                    Text(window.display)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(PaneTheme.accent)
-                        .fixedSize()
+                if !window.status.isEmpty || !window.display.isEmpty {
+                    badges(window)
                 }
             }
             .lineLimit(1)
@@ -199,7 +223,7 @@ struct WindowPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(description)
+        .help(window.isHidden ? "\(description)\n\(hiddenNotice)" : description)
         .accessibilityLabel(description)
         .accessibilityValue(chosen ? "已勾选" : "未勾选")
         .accessibilityAddTraits(chosen ? .isSelected : [])

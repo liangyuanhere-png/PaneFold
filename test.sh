@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p .build
+flags=(-swift-version 5 -warnings-as-errors -target "$(uname -m)-apple-macos15.0" -module-cache-path .build/cache)
+xcrun swiftc "${flags[@]}" Sources/Geometry.swift Tests/GeometryTests.swift -o .build/geometry-tests
+.build/geometry-tests
+xcrun swiftc "${flags[@]}" Sources/{Geometry,WindowPlan,Placement}.swift Tests/WindowPlanTests.swift -o .build/plan-tests
+.build/plan-tests
+for name in CardStore CardGeometry; do
+    xcrun swiftc "${flags[@]}" "Sources/${name}.swift" "Tests/${name}Tests.swift" -o ".build/${name}-tests"
+    ".build/${name}-tests"
+done
+xcrun swiftc "${flags[@]}" -typecheck Sources/*.swift
+echo 'Application typecheck passed'
+if [[ "${1:-}" == "--ui" ]]; then
+    xcrun swiftc "${flags[@]}" Sources/{PaneTheme,CardGeometry,CardStore,CardView,CardShelf,Capture}.swift \
+        Tests/CardIntegrationTests.swift -o .build/card-integration-tests
+    .build/card-integration-tests
+fi

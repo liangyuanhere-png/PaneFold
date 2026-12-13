@@ -37,6 +37,12 @@ struct WindowSelection<Key: Hashable> {
         return true
     }
 
+    // A failed stage join must not be followed by an automatic pass that
+    // expands just the visible subset. Preserve the checks for a manual retry.
+    mutating func requireRetry() {
+        if specific && !selected.isEmpty { pending = true }
+    }
+
     mutating func forget(_ removed: Set<Key>) {
         selected.subtract(removed)
         if selected.isEmpty { pending = false }

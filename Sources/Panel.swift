@@ -134,7 +134,7 @@ struct PanelView: View {
     @ObservedObject var model: AppModel
 
     private var canArrange: Bool {
-        guard model.trusted else { return false }
+        guard model.trusted, !model.restoringSelection else { return false }
         guard model.specificWindows else { return true }
         return !model.windowsLoading && model.windowError.isEmpty &&
             model.choices.contains { model.isChosen($0.id) }
@@ -204,6 +204,7 @@ struct PanelView: View {
     private func controls(rowLimit: Int?) -> some View {
         VStack(alignment: .leading, spacing: model.specificWindows ? 9 : 13) {
             WindowPicker(model: model, rowLimit: rowLimit)
+                .disabled(model.restoringSelection)
             layoutSection
             PaneTheme.line.frame(height: 1)
             cardsSection
@@ -327,14 +328,24 @@ struct PanelView: View {
                 .keyboardShortcut("q", modifiers: .command)
                 .foregroundStyle(.secondary)
             Spacer()
-            Button(action: model.tileNow) {
-                Text(model.specificWindows ? "排列选中窗口" : "立即排列")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 28)
-                    .background(canArrange ? controlBlue : Color.secondary.opacity(0.6),
-                                in: RoundedRectangle(cornerRadius: 8))
+            Button {
+                guard canArrange else { return }
+                model.tileNow()
+            } label: {
+                HStack(spacing: 6) {
+                    if model.restoringSelection {
+                        ProgressView().controlSize(.mini).tint(.white)
+                        Text("正在恢复窗口…")
+                    } else {
+                        Text(model.specificWindows ? "排列选中窗口" : "立即排列")
+                    }
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .frame(height: 28)
+                .background(canArrange || model.restoringSelection ? controlBlue : Color.secondary.opacity(0.6),
+                            in: RoundedRectangle(cornerRadius: 8))
             }
             .disabled(!canArrange)
             .help(model.specificWindows ? "应用勾选范围并排列所选窗口" : "按当前布局排列一次，即使自动排列已暂停")

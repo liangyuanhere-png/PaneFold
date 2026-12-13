@@ -1,10 +1,22 @@
 import AppKit
 
 struct TilingRequest {
+    struct Pick {
+        let windows: Set<AXWindow>
+        let current: Set<AXWindow>
+        let staged: Bool
+
+        init(_ choices: [WindowChoice]) {
+            windows = Set(choices.map(\.id))
+            current = Set(choices.filter(\.isOnScreen).map(\.id))
+            staged = choices.contains(where: \.isStaged)
+        }
+    }
+
     enum Action {
         case reconcile
         case arrange
-        case restoreSelected(Set<AXWindow>)
+        case restoreSelected(Pick)
         case swap(pid_t, Direction)
     }
 
@@ -16,9 +28,18 @@ struct TilingRequest {
     let action: Action
 }
 
-struct TilingReport {
+struct TilingReport: Error {
     let status: String
     var detail = ""
+    var requiresRetry = false
+
+    static var stale: Self {
+        Self(status: "所选窗口已变化", detail: "请刷新窗口列表并核对勾选后重试。", requiresRetry: true)
+    }
+
+    static func stageFailure(_ error: StageFailure) -> Self {
+        Self(status: "台前调度未完成排列", detail: error.detail, requiresRetry: true)
+    }
 }
 
 // All accessibility traffic is serialized off the main thread. A pause cancels
@@ -61,38 +82,90 @@ final class TilingEngine: @unchecked Sendable {
         }
     }
 
-    private func perform(_ request: TilingRequest, cancelled: () -> Bool) -> TilingReport? {
-        guard AXIsProcessTrusted() else { return TilingReport(status: "等待辅助功能授权") }
-        var requested: Set<AXWindow>?
-        var waiting = Set<AXWindow>()
-        if case .restoreSelected(let picked) = request.action {
-            requested = picked
-            waiting = WindowRestoration.request(
-                picked, selection: request.selection, eligible: request.pids,
-                hidden: { NSRunningApplication(processIdentifier: $0)?.isHidden == true },
-                unhide: { NSRunningApplication(processIdentifier: $0)?.unhide() == true },
-                cancelled: cancelled
-            )
+    private typealias Candidates = [(AXWindow, CGRect)]
+
+    // Never apply a one-window layout just because the other requested
+    // windows are still animating, unavailable or beyond the recent strip.
+    private func restore(_ pick: TilingRequest.Pick, for request: TilingRequest,
+                         cancelled: () -> Bool) -> Result<Candidates, TilingReport> {
+        let picked = pick.windows
+        guard !picked.isEmpty, picked == request.selection.allowed,
+              picked.allSatisfy({ request.pids.contains($0.pid) }) else { return .failure(.stale) }
+
+        let waiting = WindowRestoration.request(
+            picked, selection: request.selection, eligible: request.pids,
+            hidden: { NSRunningApplication(processIdentifier: $0)?.isHidden == true },
+            unhide: { NSRunningApplication(processIdentifier: $0)?.unhide() == true },
+            cancelled: cancelled
+        )
+        // Dock animation, app unhiding and the return of editable AX frames
+        // are asynchronous. Poll only on this serial worker.
+        func visible(waitFor expected: Set<AXWindow>) -> Candidates {
+            let deadline = ProcessInfo.processInfo.systemUptime + 1.6
+            var result = Candidates()
+            repeat {
+                guard !cancelled() else { return [] }
+                if let windows = AXWindow.visibleWindows(pids: request.pids, cancelled: cancelled) {
+                    result = windows.filter { picked.contains($0.0) }
+                    if expected.isSubset(of: result.map(\.0)) { break }
+                }
+                Thread.sleep(forTimeInterval: 0.08)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            return result
         }
 
-        // Dock animation and app unhiding are asynchronous. Wait on this worker
-        // only, never the main thread. Read fresh positions after restoration.
-        let deadline = ProcessInfo.processInfo.systemUptime + 1.6
-        var candidates: [(AXWindow, CGRect)] = []
-        repeat {
-            guard !cancelled() else { return nil }
+        var candidates = visible(waitFor: waiting)
+        let missing = picked.subtracting(candidates.map(\.0))
+        guard !cancelled() else { return .failure(.stale) }
+        if pick.staged || !missing.isEmpty {
+            let strip = StageStrip.read(cancelled: cancelled)
+            let inStrip = missing.contains { window in
+                guard let number = window.number else { return false }
+                return strip?.numbers.contains(number) == true
+            }
+            if pick.staged || inStrip {
+                if let failure = StageStrip.join(picked, current: pick.current, pids: request.pids,
+                                                 screens: request.displays.map(\.bounds), cancelled: cancelled) {
+                    return .failure(.stageFailure(failure))
+                }
+                candidates = visible(waitFor: picked)
+            }
+        }
+        let unavailable = picked.subtracting(candidates.map(\.0))
+        guard unavailable.isEmpty else {
+            let detail = unavailable.contains(where: { !$0.tileable })
+                ? "请检查窗口是否已展开并允许移动和缩放，再点排列。"
+                : "请将窗口放在同一桌面。使用台前调度时，请先让目标缩略图出现在侧边栏。"
+            return .failure(TilingReport(status: "\(unavailable.count) 个窗口尚未就绪",
+                                         detail: detail, requiresRetry: true))
+        }
+        // Joining a stage often changes focus. Preserve the original main
+        // window on the first arrangement, and prior tiling order thereafter.
+        return .success(candidates.filter { pick.current.contains($0.0) } +
+                        candidates.filter { !pick.current.contains($0.0) })
+    }
+
+    private func perform(_ request: TilingRequest, cancelled: () -> Bool) -> TilingReport? {
+        guard AXIsProcessTrusted() else { return TilingReport(status: "等待辅助功能授权", requiresRetry: true) }
+        let candidates: Candidates
+        if case .restoreSelected(let pick) = request.action {
+            switch restore(pick, for: request, cancelled: cancelled) {
+            case .success(let windows): candidates = windows
+            case .failure(let report): return report
+            }
+        } else {
             guard let visible = AXWindow.visibleWindows(pids: request.pids, cancelled: cancelled) else {
                 return TilingReport(status: "暂时无法获取窗口", detail: "请稍后再试")
             }
             candidates = request.selection.filter(visible)
-            if let requested { candidates.removeAll { !requested.contains($0.0) } }
-            if waiting.isSubset(of: candidates.map(\.0)) { break }
-            Thread.sleep(forTimeInterval: 0.08)
-        } while ProcessInfo.processInfo.systemUptime < deadline
+        }
         guard !cancelled() else { return nil }
         let old = plan.groups
         var next = plan
         next.update(candidates, displays: request.displays, settings: request.settings)
+        if case .restoreSelected(let pick) = request.action, Set(next.groups.flatMap(\.keys)) != pick.windows {
+            return .stale
+        }
         var force = false
         var swapped: Set<AXWindow> = []
         switch request.action {
@@ -141,12 +214,15 @@ final class TilingEngine: @unchecked Sendable {
         plan = next
         previousFailures = failures
         let skipped = failures.values.reduce(0, +)
-        let missing = max(0, (requested?.count ?? total) - total)
-        var notes = [String]()
-        if missing > 0 { notes.append("\(missing) 个窗口未能恢复或排列，请检查所在桌面及窗口限制。") }
-        if skipped > 0 { notes.append("\(skipped) 个窗口无法调整到目标尺寸。") }
+        var detail = ""
+        if skipped > 0 {
+            detail = "\(skipped) 个窗口无法调整到目标尺寸。"
+            if request.settings.layout == .leftMain || request.settings.layout == .rightMain {
+                detail += "可调整主窗比例或试试网格布局。"
+            }
+        }
         let status = total > 0 ? "已排列 \(total - skipped) 个窗口 · \(next.groups.count) 块屏幕"
             : (request.selection.specific ? "当前没有可排列的已选窗口" : "暂无可排列的窗口")
-        return TilingReport(status: status, detail: notes.joined())
+        return TilingReport(status: status, detail: detail)
     }
 }

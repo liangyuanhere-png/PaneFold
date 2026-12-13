@@ -8,6 +8,11 @@ struct WindowPicker: View {
     static let rowHeight: CGFloat = 30
 
     private let hiddenNotice = "恢复隐藏应用时，同一应用的其他窗口也可能显示"
+    private let stageNotice = "仅在手动排列时尝试将台前调度窗口加入当前组"
+
+    private func showsStageBadge(_ window: WindowChoice) -> Bool {
+        window.isStaged && !window.isHidden && !window.isMinimized
+    }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -81,7 +86,14 @@ struct WindowPicker: View {
             Text("已选 \(count) / \(total)").fixedSize()
                 .font(.system(size: 12, weight: .medium))
                 .monospacedDigit()
-            if model.selectionPending && count > 0 && model.windowError.isEmpty {
+            if chosen.contains(where: showsStageBadge) && model.windowError.isEmpty {
+                Text("仅手动排列时尝试加入当前组")
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .font(.system(size: 11))
+                    .foregroundStyle(PaneTheme.accent)
+                    .help(stageNotice)
+                    .accessibilityLabel(stageNotice)
+            } else if model.selectionPending && count > 0 && model.windowError.isEmpty {
                 Text("点「排列选中窗口」生效")
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .font(.system(size: 11))
@@ -187,6 +199,7 @@ struct WindowPicker: View {
         let chosen = model.isChosen(window.id)
         let description = [window.appName, window.title, window.status, window.display]
             .filter { !$0.isEmpty }.joined(separator: " · ")
+        let hint = window.isHidden ? hiddenNotice : (showsStageBadge(window) ? stageNotice : "")
         return Button {
             model.toggleWindow(window.id)
         } label: {
@@ -223,8 +236,9 @@ struct WindowPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(window.isHidden ? "\(description)\n\(hiddenNotice)" : description)
+        .help(hint.isEmpty ? description : "\(description)\n\(hint)")
         .accessibilityLabel(description)
+        .accessibilityHint(hint)
         .accessibilityValue(chosen ? "已勾选" : "未勾选")
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }

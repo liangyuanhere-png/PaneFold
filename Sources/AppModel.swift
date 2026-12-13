@@ -18,6 +18,10 @@ final class AppModel: NSObject, ObservableObject {
         didSet {
             guard started else { return }
             defaults.set(excluded, forKey: "excluded")
+            let excludedPIDs = Set(workspace.runningApplications.filter {
+                excluded[$0.bundleIdentifier ?? ""] != nil
+            }.map(\.processIdentifier))
+            selection.forget(selection.selected.filter { excludedPIDs.contains($0.pid) })
             refreshFront()
             resetWindowScope()
             reloadPicker()
@@ -33,6 +37,7 @@ final class AppModel: NSObject, ObservableObject {
 
     @Published private var selection = WindowSelection<AXWindow>()
     @Published var choices: [WindowChoice] = []
+    @Published private(set) var restoringSelection = false
     @Published var windowsLoading = false
     @Published var windowError = ""
     private var panelOpen = false
@@ -133,6 +138,7 @@ final class AppModel: NSObject, ObservableObject {
         engine.stop()
         scheduled?.cancel()
         outstanding = 0
+        restoringSelection = false
         pendingChange = false
         pendingForce = false
     }
@@ -248,7 +254,12 @@ final class AppModel: NSObject, ObservableObject {
 
     func toggleAllWindows() {
         guard specificWindows, !choices.isEmpty else { return }
-        selection.toggleAll(choices.map(\.id))
+        if choices.allSatisfy({ isChosen($0.id) }) {
+            // "取消全选" also clears any checks temporarily absent from the list.
+            selection.toggleAll(Array(selection.selected))
+        } else {
+            selection.toggleAll(choices.map(\.id))
+        }
         resetWindowScope()
     }
 
@@ -296,6 +307,12 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func workspaceChanged(_ notification: Notification) {
+        if restoringSelection && notification.name == NSWorkspace.activeSpaceDidChangeNotification {
+            cancelPasses()
+            selection.requireRetry()
+            status = "当前桌面已切换"
+            detail = "请刷新窗口列表后重试。"
+        }
         if notification.name == NSWorkspace.didTerminateApplicationNotification,
            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
             forgetWindows(selection.selected.filter { $0.pid == app.processIdentifier })
@@ -346,7 +363,7 @@ final class AppModel: NSObject, ObservableObject {
     func tileNow() { arrangeNow(fromPicker: specificWindows) }
 
     private func arrangeNow(fromPicker: Bool) {
-        guard started else { return }
+        guard started, !restoringSelection else { return }
         updateAccess()
         guard trusted else { requestAccess(); return }
         let picked = fromPicker ? choices.filter { isChosen($0.id) } : []
@@ -357,8 +374,10 @@ final class AppModel: NSObject, ObservableObject {
         scheduled?.cancel()
         pendingForce = false
         if fromPicker {
-            status = picked.contains { $0.isHidden || $0.isMinimized } ? "正在恢复并排列窗口…" : "正在排列…"
-            submit(.restoreSelected(Set(picked.map(\.id))))
+            let pick = TilingRequest.Pick(picked)
+            detail = shortcutWarning
+            status = pick.staged ? "正在加入当前窗口组…" : "正在恢复并排列窗口…"
+            submit(.restoreSelected(pick))
         } else {
             status = "正在排列…"
             submit(.arrange)
@@ -386,11 +405,12 @@ final class AppModel: NSObject, ObservableObject {
 
     private func submit(_ action: TilingRequest.Action) {
         let displays = self.displays
-        guard !displays.isEmpty, selection.canArrange else { return }
+        guard !restoringSelection, !displays.isEmpty, selection.canArrange else { return }
         let apps = eligibleApps
         let pids: Set<pid_t>
-        if case .restoreSelected(let picked) = action {
-            pids = Set(apps.map(\.processIdentifier)).intersection(picked.map(\.pid))
+        if case .restoreSelected(let pick) = action {
+            restoringSelection = true
+            pids = Set(apps.map(\.processIdentifier)).intersection(pick.windows.map(\.pid))
         } else {
             pids = Set(apps.filter { !$0.isHidden }.map(\.processIdentifier))
         }
@@ -400,7 +420,14 @@ final class AppModel: NSObject, ObservableObject {
         engine.run(request) { [weak self] report in
             guard let self else { return }
             self.outstanding -= 1
-            if case .restoreSelected = action { self.schedulePickerRefresh() }
+            if case .restoreSelected = action {
+                self.restoringSelection = false
+                if report?.requiresRetry == true {
+                    self.cancelPasses()
+                    self.selection.requireRetry()
+                }
+                self.schedulePickerRefresh()
+            }
             if let report {
                 self.status = report.status
                 self.detail = [report.detail, self.shortcutWarning].filter { !$0.isEmpty }.joined(separator: " · ")

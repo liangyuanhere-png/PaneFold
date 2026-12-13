@@ -1,7 +1,7 @@
 import AppKit
 import ApplicationServices
 
-private func attribute(_ item: AXUIElement, _ name: String) -> CFTypeRef? {
+func attribute(_ item: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
     guard AXUIElementCopyAttributeValue(item, name as CFString, &value) == .success else { return nil }
     return value
@@ -12,7 +12,7 @@ private func editable(_ item: AXUIElement, _ name: String) -> Bool {
     return AXUIElementIsAttributeSettable(item, name as CFString, &result) == .success && result.boolValue
 }
 
-private func unpack<T>(_ value: AnyObject, type: AXValueType, into output: inout T) -> Bool {
+func unpack<T>(_ value: AnyObject, type: AXValueType, into output: inout T) -> Bool {
     guard CFGetTypeID(value) == AXValueGetTypeID() else { return false }
     return withUnsafeMutablePointer(to: &output) { AXValueGetValue(value as! AXValue, type, $0) }
 }
@@ -29,6 +29,22 @@ struct AXWindow: MovableWindow, RestorableWindow, @unchecked Sendable {
         var pid: pid_t = 0
         AXUIElementGetPid(item, &pid)
         return pid
+    }
+
+    // Stage Manager reports WindowServer IDs, not AX handles. The optional
+    // system symbol is undocumented. If unavailable, never guess a strip ID.
+    private typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private static let getWindow: GetWindow? = {
+        guard let handle = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(handle) }
+        guard let symbol = dlsym(handle, "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(symbol, to: GetWindow.self)
+    }()
+
+    var number: CGWindowID? {
+        var result = kCGNullWindowID
+        guard Self.getWindow?(item, &result) == .success, result != kCGNullWindowID else { return nil }
+        return result
     }
 
     var pickerTitle: String {
@@ -115,48 +131,65 @@ struct AXWindow: MovableWindow, RestorableWindow, @unchecked Sendable {
         return Self(item: value as! AXUIElement)
     }
 
-    // Use only the owner, level and rectangle of on-screen windows. No images or titles.
-    static func onScreenFrames(pids: Set<pid_t>) -> [(pid_t, CGRect)]? {
+    struct ScreenWindow {
+        let pid: pid_t
+        let number: CGWindowID
+        let frame: CGRect
+    }
+
+    // Read only WindowServer metadata. No images or titles.
+    static func onScreenFrames(pids: Set<pid_t>) -> [ScreenWindow]? {
         guard let entries = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                        kCGNullWindowID) as? [[String: Any]] else { return nil }
-        var visible: [(pid_t, CGRect)] = []
-        for entry in entries {
+        return entries.compactMap { entry in
             guard let pid = entry[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
+                  let number = entry[kCGWindowNumber as String] as? CGWindowID,
                   entry[kCGWindowLayer as String] as? Int == 0,
                   let bounds = entry[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), !rect.isEmpty else { continue }
-            visible.append((pid, rect))
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary), !rect.isEmpty else { return nil }
+            return ScreenWindow(pid: pid, number: number, frame: rect)
         }
-
-        return visible
     }
 
     static func visibleWindows(pids: Set<pid_t>, cancelled: () -> Bool) -> [(Self, CGRect)]? {
-        guard let visible = onScreenFrames(pids: pids) else { return nil }
-        var pool: [pid_t: [(Self, CGRect)]] = [:]
-        for pid in Set(visible.map(\.0)) {
+        guard let screen = onScreenFrames(pids: pids), !cancelled() else { return nil }
+        let strip = StageStrip.read(cancelled: cancelled)
+        let staged = strip?.numbers ?? []
+        let visible = screen.filter { !staged.contains($0.number) }
+        var pool: [pid_t: [(window: Self, frame: CGRect, number: CGWindowID?)]] = [:]
+        for pid in Set(visible.map(\.pid)) {
             if cancelled() { return nil }
             for window in windows(for: pid) {
                 if cancelled() { return nil }
                 if window.tileable, let rect = window.currentFrame {
-                    pool[pid, default: []].append((window, rect))
+                    pool[pid, default: []].append((window, rect, window.number))
                 }
             }
         }
 
-        // WindowServer lists front to back. Match each visible frame at most once,
-        // even if the same app has similarly positioned windows on another Space.
+        // Prefer identity over frame matching. Fall back only for providers
+        // without an ID and never use geometry to overrule a mismatched ID.
         var result: [(Self, CGRect)] = []
         for (offset, entry) in visible.enumerated() {
-            let (pid, frame) = entry
-            guard let windows = pool[pid] else { continue }
-            let matching = windows.indices.filter { windows[$0].1.matches(frame, tolerance: 2) }
-            guard let index = matching.first else { continue }
-            if matching.count > 1 {
-                let onScreen = visible[offset...].filter { $0.0 == pid && $0.1.matches(frame, tolerance: 2) }
-                if matching.count > onScreen.count { continue }
+            guard let windows = pool[entry.pid] else { continue }
+            let index: Int
+            if let exact = windows.firstIndex(where: { $0.number == entry.number }) {
+                // Keep the original frame check when the optional stage
+                // interface can't be read on this version of macOS.
+                guard strip != nil || windows[exact].frame.matches(entry.frame, tolerance: 2) else { continue }
+                index = exact
+            } else {
+                let matching = windows.indices.filter {
+                    windows[$0].number == nil && windows[$0].frame.matches(entry.frame, tolerance: 2)
+                }
+                guard let first = matching.first else { continue }
+                let onScreen = visible[offset...].filter {
+                    $0.pid == entry.pid && $0.frame.matches(entry.frame, tolerance: 2)
+                }
+                guard matching.count <= onScreen.count else { continue }
+                index = first
             }
-            if let candidate = pool[pid]?.remove(at: index) { result.append(candidate) }
+            if let candidate = pool[entry.pid]?.remove(at: index) { result.append((candidate.window, candidate.frame)) }
         }
         return result
     }

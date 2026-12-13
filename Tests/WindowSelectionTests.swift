@@ -38,6 +38,12 @@ enum WindowSelectionTests {
         precondition(selection.pending && !selection.canArrange)
         precondition(selection.apply())
         precondition(!selection.pending && selection.allowed == [1, 2] && selection.canArrange)
+        // A partial stage join must keep the user's selection without
+        // allowing an automatic pass until they explicitly retry.
+        selection.requireRetry()
+        precondition(selection.pending && selection.selected == [1, 2])
+        precondition(!selection.canArrange && selection.filter(windows).isEmpty)
+        precondition(selection.apply())
         let result = selection.filter(windows)
         precondition(result.map(\.0) == [2, 1] && result.map(\.1) == [b, a])
 

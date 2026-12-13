@@ -11,6 +11,10 @@ final class PaneFoldApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     static func main() {
         let app = NSApplication.shared
+        if CommandLine.arguments.contains("--check-stage") {
+            StageStrip.check()
+            return
+        }
         let delegate = PaneFoldApp()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)

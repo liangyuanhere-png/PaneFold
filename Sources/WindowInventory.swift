@@ -9,11 +9,13 @@ struct WindowChoice: Identifiable {
     var isMinimized = false
     var isHidden = false
     var isOnScreen = true
+    var isStaged = false
 
     var status: String {
         if isHidden && isMinimized { return "隐藏 · 最小化" }
         if isMinimized { return "已最小化" }
         if isHidden { return "已隐藏" }
+        if isStaged { return "台前调度" }
         return isOnScreen ? "" : "未在当前桌面"
     }
 }
@@ -27,6 +29,7 @@ struct WindowInventory: Sendable {
         var isMinimized = false
         var isHidden = false
         var isOnScreen = true
+        var isStaged = false
     }
 
     let entries: [Entry]
@@ -38,6 +41,9 @@ struct WindowInventory: Sendable {
         // WindowServer is used only for front-to-back ordering and the Space hint.
         // AX also exposes minimized and hidden windows with no usable frame.
         let visible = AXWindow.onScreenFrames(pids: pids) ?? []
+        let strip = StageStrip.read(cancelled: cancelled)
+        let staged = strip?.numbers ?? []
+        var numbers = [AXWindow: CGWindowID]()
         var entries = [Entry]()
         var seen = Set<AXWindow>()
         for pid in pids.sorted() {
@@ -45,15 +51,21 @@ struct WindowInventory: Sendable {
             for window in AXWindow.windows(for: pid) {
                 if cancelled() { return nil }
                 guard seen.insert(window).inserted, window.isOrdinary else { continue }
+                numbers[window] = window.number
                 entries.append(Entry(id: window, pid: pid, frame: window.currentFrame ?? .null,
                                      title: window.pickerTitle, isMinimized: window.isMinimized,
-                                     isHidden: hidden.contains(pid), isOnScreen: false))
+                                     isHidden: hidden.contains(pid), isOnScreen: false,
+                                     isStaged: numbers[window].map(staged.contains) ?? false))
             }
         }
         var ordered = [Entry]()
-        for (pid, frame) in visible {
+        for screen in visible where !staged.contains(screen.number) {
             guard let i = entries.firstIndex(where: {
-                $0.pid == pid && !$0.isHidden && !$0.isMinimized && $0.frame.matches(frame, tolerance: 2)
+                guard $0.pid == screen.pid, !$0.isHidden, !$0.isMinimized, !$0.isStaged else { return false }
+                if let id = numbers[$0.id] {
+                    return id == screen.number && (strip != nil || $0.frame.matches(screen.frame, tolerance: 2))
+                }
+                return $0.frame.matches(screen.frame, tolerance: 2)
             }) else { continue }
             var item = entries.remove(at: i)
             item.isOnScreen = true
@@ -119,7 +131,7 @@ struct WindowInventory: Sendable {
             }
             return WindowChoice(id: entry.id, appName: app.name, title: title, icon: app.icon,
                                 display: display, isMinimized: entry.isMinimized,
-                                isHidden: entry.isHidden, isOnScreen: entry.isOnScreen)
+                                isHidden: entry.isHidden, isOnScreen: entry.isOnScreen, isStaged: entry.isStaged)
         }
     }
 }

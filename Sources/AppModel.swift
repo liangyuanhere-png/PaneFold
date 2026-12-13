@@ -89,8 +89,11 @@ final class AppModel: NSObject, ObservableObject {
         super.init()
     }
 
-    func start() {
+    func start(inPicker: Bool = false) {
         guard !started else { return }
+        // An update during a picker session must not activate unrestricted
+        // automatic tiling before the user has had a chance to reselect.
+        if inPicker { selection.specific = true }
         started = true
         cards.changed = { [weak self] count, hidden in
             self?.cardCount = count
@@ -307,11 +310,18 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func workspaceChanged(_ notification: Notification) {
-        if restoringSelection && notification.name == NSWorkspace.activeSpaceDidChangeNotification {
-            cancelPasses()
-            selection.requireRetry()
-            status = "当前桌面已切换"
-            detail = "请刷新窗口列表后重试。"
+        if restoringSelection {
+            let spaceChanged = notification.name == NSWorkspace.activeSpaceDidChangeNotification
+            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let unrelated = notification.name == NSWorkspace.didActivateApplicationNotification &&
+                app?.activationPolicy == .regular && app?.processIdentifier != getpid() &&
+                !selection.selected.contains { $0.pid == app?.processIdentifier }
+            if spaceChanged || unrelated {
+                cancelPasses()
+                selection.requireRetry()
+                status = spaceChanged ? "当前桌面已切换" : "已切换到其他应用"
+                detail = "已停止排列。请回到原窗口并刷新后重试。"
+            }
         }
         if notification.name == NSWorkspace.didTerminateApplicationNotification,
            let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
@@ -374,9 +384,13 @@ final class AppModel: NSObject, ObservableObject {
         scheduled?.cancel()
         pendingForce = false
         if fromPicker {
-            let pick = TilingRequest.Pick(picked)
+            let pick = TilingRequest.Pick(picked, front: lastApp?.processIdentifier)
             detail = shortcutWarning
-            status = pick.staged ? "正在加入当前窗口组…" : "正在恢复并排列窗口…"
+            if let target = picked.first(where: \.canRecover) {
+                status = "正在找回 \(target.appName)…"
+            } else {
+                status = pick.staged ? "正在加入当前窗口组…" : "正在恢复并排列窗口…"
+            }
             submit(.restoreSelected(pick))
         } else {
             status = "正在排列…"

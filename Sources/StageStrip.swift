@@ -92,17 +92,19 @@ struct StageStrip {
 
     // An explicit user submission is the only caller. Never send AXPress:
     // that switches stages instead of joining the current one.
-    static func join(_ picked: Set<AXWindow>, current: Set<AXWindow>, pids: Set<pid_t>,
-                     screens: [CGRect], cancelled: () -> Bool) -> StageFailure? {
+    static func join(_ pick: TilingRequest.Pick, pids: Set<pid_t>, screens: [CGRect],
+                     cancelled: () -> Bool) -> (StageFailure, AXWindow?)? {
+        let picked = pick.windows
+        let current = pick.current
         var ids = [AXWindow: CGWindowID]()
         for window in picked {
-            guard !cancelled() else { return .cancelled }
+            guard !cancelled() else { return (.cancelled, nil) }
             guard pids.contains(window.pid), window.isOrdinary, !window.isMinimized,
-                  let number = window.number else { return .unavailable }
+                  let number = window.number else { return (.unavailable, window) }
             ids[window] = number
         }
         let selected = Group(ids.values)
-        guard !selected.isEmpty, selected.count == picked.count else { return .unavailable }
+        guard !selected.isEmpty, selected.count == picked.count else { return (.unavailable, nil) }
 
         // When every checked window was in the strip, also observe the
         // foremost ordinary app window. A switch must not count as a join.
@@ -133,10 +135,47 @@ struct StageStrip {
                 !cancelled() && window.number == id && window.isOrdinary && !window.isMinimized
             }
         }
-        guard let first = snapshot(), current.isSubset(of: picked) else { return .unavailable }
+        guard var first = snapshot(), current.isSubset(of: picked) else { return (.unavailable, nil) }
+        let windows = Dictionary(uniqueKeysWithValues: ids.map { ($1, $0) })
+        let absent = selected.subtracting(first.visible).subtracting(first.groups.flatMap { $0 })
+        if !absent.isEmpty {
+            let original = pick.anchor.flatMap { ids[$0] }
+            let spaces = DesktopSpaces.current()
+            let desktop = original.flatMap { spaces?.uniqueSpace($0) }
+            func canFocus(_ number: CGWindowID) -> Bool {
+                guard !cancelled(), let desktop, let window = windows[number],
+                      window.number == number, window.isOrdinary, !window.isMinimized,
+                      let now = DesktopSpaces.current(), let original,
+                      now.matches(original, desktop: desktop) else { return false }
+                return now.matches(number, desktop: desktop)
+            }
+            let failure = StageRecovery.retrieve(
+                selected: selected, current: Set(current.compactMap { ids[$0] }), anchor: original,
+                initial: first, read: snapshot, canFocus: canFocus,
+                focus: { number in
+                    guard let desktop, let window = windows[number], canFocus(number) else { return false }
+                    return window.bringForward(number: number, desktop: desktop, cancelled: cancelled)
+                },
+                wait: { Thread.sleep(forTimeInterval: 0.09) }, cancelled: cancelled
+            )
+            if let failure {
+                let target = failure.number.flatMap { windows[$0] }
+                if failure.reason == .unverifiedSpace, let id = failure.number, let desktop,
+                   let actual = DesktopSpaces.current()?.uniqueSpace(id), actual != desktop {
+                    return (.otherSpace, target)
+                }
+                return (failure.reason, target)
+            }
+            guard let refreshed = snapshot() else { return (.unavailable, nil) }
+            first = refreshed
+        }
         var retained = Group(current.compactMap { ids[$0] })
         if let anchor { retained.insert(anchor) }
-        return StageGrouping.join(selected: selected, initial: first, retaining: retained, read: snapshot, add: { group in
+        var target = first.groups.first(where: {
+            !$0.isDisjoint(with: selected) && !$0.isSubset(of: selected)
+        })?.intersection(selected).min()
+        let failure = StageGrouping.join(selected: selected, initial: first, retaining: retained, read: snapshot, add: { group in
+            target = group.min()
             guard let button = strip?.unique(group), button.supportsAdd, stillValid(),
                   Button.ids(button.item) == group, !cancelled() else { return false }
             return AXUIElementPerformAction(button.item, "AXAddToStage" as CFString) == .success
@@ -149,6 +188,7 @@ struct StageStrip {
                 !cancelled() && button.verifiedPoint(on: screens) == point && !cancelled()
             }
         }, wait: { Thread.sleep(forTimeInterval: 0.085) }, cancelled: cancelled)
+        return failure.map { ($0, target.flatMap { windows[$0] }) }
     }
 
     private static func shiftClick(at point: CGPoint, verified: () -> Bool) -> Bool {
@@ -192,8 +232,8 @@ struct StageStrip {
         let screens = NSScreen.screens
         let top = screens.first?.frame.maxY ?? 0
         let bounds = screens.map { DisplayArea.topLeft($0.frame, primaryTop: top) }
-        let windows = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-            .flatMap { AXWindow.windows(for: $0.processIdentifier) }.filter(\.isOrdinary)
+        let apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        let windows = apps.flatMap { AXWindow.windows(for: $0.processIdentifier) }.filter(\.isOrdinary)
         let ids = Set(windows.compactMap(\.number))
         let onScreen = strip.buttons.compactMap(\.frame).filter { frame in
             bounds.contains(where: { $0.contains(frame) })
@@ -204,5 +244,25 @@ struct StageStrip {
               "add actions", strip.buttons.filter(\.supportsAdd).count,
               "onscreen frames", onScreen.count,
               "verified hit targets", strip.buttons.filter { $0.verifiedPoint(on: bounds) != nil }.count)
+
+        // Optional app filters are provided by the caller. Only report
+        // anonymous counts in argument order. Never raise or activate a window.
+        guard let flag = CommandLine.arguments.firstIndex(of: "--check-stage"),
+              let spaces = DesktopSpaces.current(),
+              let screen = AXWindow.onScreenFrames(pids: Set(apps.map(\.processIdentifier))) else { return }
+        let visible = Set(screen.map(\.number)).subtracting(strip.numbers)
+        for (index, name) in CommandLine.arguments.dropFirst(flag + 1).enumerated() {
+            let owners = Set(apps.filter {
+                $0.localizedName == name || $0.bundleURL?.deletingPathExtension().lastPathComponent == name
+            }.map(\.processIdentifier))
+            let items = windows.filter { owners.contains($0.pid) && !$0.isMinimized }
+            let numbers = Set(items.compactMap(\.number))
+            let local = numbers.filter { spaces.isCurrent($0) == true }
+            print("filter", index + 1, "windows", items.count, "on active desktops", local.count,
+                  "visible", numbers.intersection(visible).count,
+                  "strip", numbers.intersection(strip.numbers).count,
+                  "outside recent groups", local.subtracting(visible).subtracting(strip.numbers).count,
+                  "focused in owner", items.filter { AXWindow.focused(pid: $0.pid) == $0 }.count)
+        }
     }
 }

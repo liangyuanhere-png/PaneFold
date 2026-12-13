@@ -35,7 +35,7 @@ final class PaneFoldApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         model.showSettings = { [weak self] in self?.openSettings() }
         model.dismissPanel = { [weak self] in self?.popover.performClose(nil) }
         model.showPanel = { [weak self] in self?.showPanel() }
-        model.start()
+        model.start(inPicker: CommandLine.arguments.contains("--resume-picker"))
         if !model.trusted {
             DispatchQueue.main.async { [weak self] in self?.showPanel() }
         }

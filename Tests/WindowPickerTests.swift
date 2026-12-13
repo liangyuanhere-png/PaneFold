@@ -6,7 +6,7 @@ struct WindowPickerTests {
     @MainActor static func main() {
         NSApplication.shared.setActivationPolicy(.prohibited)
         // Inert handles supply identity only. No AX reads, observers or writes.
-        let ids = (0..<14).map { AXWindow(item: AXUIElementCreateApplication(pid_t(980000 + $0))) }
+        let ids = (0..<16).map { AXWindow(item: AXUIElementCreateApplication(pid_t(980000 + $0))) }
         let primary = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let left = primary.offsetBy(dx: -1440, dy: 0)
         let screens = [DisplayArea(id: 17, bounds: primary, usable: primary),
@@ -63,8 +63,10 @@ struct WindowPickerTests {
             Entry(id: ids[3], pid: 31, frame: left, title: "Draft", isMinimized: true,
                   isHidden: true, isOnScreen: false),
             Entry(id: ids[4], pid: 45, frame: .zero, title: "Excluded", isHidden: true, isOnScreen: false),
-            Entry(id: ids[5], pid: 21, frame: outside, title: "Other", isOnScreen: false),
-            Entry(id: ids[6], pid: 21, frame: .zero, title: "Unknown", isOnScreen: false),
+            Entry(id: ids[5], pid: 21, frame: outside, title: "Other", isOnScreen: false,
+                  isCurrentDesktop: false, hasRecentGroups: true),
+            Entry(id: ids[6], pid: 21, frame: .zero, title: "Unknown", isOnScreen: false,
+                  hasRecentGroups: true),
             Entry(id: ids[7], pid: 21, frame: outside, title: "Tab", isMinimized: true, isOnScreen: false),
             Entry(id: ids[8], pid: 31, frame: outside, title: "Hidden", isHidden: true, isOnScreen: false),
             Entry(id: ids[9], pid: 21, frame: left, title: "Visible"),
@@ -74,7 +76,11 @@ struct WindowPickerTests {
             Entry(id: ids[12], pid: 21, frame: primary, title: "Stage minimized",
                   isMinimized: true, isOnScreen: false, isStaged: true),
             Entry(id: ids[13], pid: 21, frame: primary, title: "Stage both",
-                  isMinimized: true, isHidden: true, isOnScreen: false, isStaged: true)
+                  isMinimized: true, isHidden: true, isOnScreen: false, isStaged: true),
+            Entry(id: ids[14], pid: 31, frame: primary, title: "Beyond recent groups",
+                  isOnScreen: false, isCurrentDesktop: true, hasRecentGroups: true),
+            Entry(id: ids[15], pid: 31, frame: primary, title: "No recent groups",
+                  isOnScreen: false, isCurrentDesktop: true)
         ]
         let inventory = WindowInventory(entries: mixed, closed: [])
         let choices = inventory.choices(apps: apps, displays: screens, previous: [])
@@ -88,9 +94,18 @@ struct WindowPickerTests {
             let item = byID[ids[index]]!
             precondition(item.isHidden && !item.isMinimized && item.status.contains("隐藏"))
         }
-        for index in [5, 6] {
-            let item = byID[ids[index]]!
-            precondition(!item.isHidden && !item.isMinimized && item.status.contains("桌面"))
+        precondition(byID[ids[5]]?.status == "其他桌面")
+        precondition(byID[ids[6]]?.status == "位置待确认")
+        precondition(byID[ids[15]]?.status == "位置待确认")
+        let recoverable = byID[ids[14]]!
+        precondition(recoverable.status == "可找回" && recoverable.display == "屏幕 1")
+        precondition(choices.filter(\.canRecover).map(\.id) == [recoverable.id])
+        // A desktop match alone never overrides visible, hidden, minimized or strip states.
+        let blockers: [WritableKeyPath<WindowChoice, Bool>] = [\.isOnScreen, \.isHidden, \.isMinimized, \.isStaged]
+        for flag in blockers {
+            var changed = recoverable
+            changed[keyPath: flag] = true
+            precondition(!changed.canRecover && changed.status != "可找回")
         }
         let both = byID[ids[3]]!
         precondition(both.isHidden && both.isMinimized && !both.status.isEmpty)
@@ -107,7 +122,7 @@ struct WindowPickerTests {
 
         model.choices = choices
         model.toggleWindow(ids[0])
-        for index in [1, 2, 5, 10] {
+        for index in [1, 2, 5, 10, 14] {
             model.toggleWindow(ids[index])
             precondition(model.isChosen(ids[index]))
         }
@@ -121,10 +136,11 @@ struct WindowPickerTests {
         restored[2] = Entry(id: ids[2], pid: 31, frame: primary, title: "Notes")
         restored[5] = Entry(id: ids[5], pid: 21, frame: primary, title: "Other")
         restored[10] = Entry(id: ids[10], pid: 31, frame: primary, title: "Stage")
+        restored[14] = Entry(id: ids[14], pid: 31, frame: primary, title: "Recovered")
         model.choices = WindowInventory(entries: restored.reversed(), closed: [])
             .choices(apps: apps, displays: screens, previous: choices)
         precondition(model.choices.map(\.id) == choices.map(\.id))
-        for index in [1, 2, 5, 10] {
+        for index in [1, 2, 5, 10, 14] {
             let updated = model.choices.first { $0.id == ids[index] }!
             precondition(updated.status.isEmpty && !updated.isMinimized && !updated.isHidden && !updated.isStaged)
             precondition(updated.display == (index == 1 ? "屏幕 2" : "屏幕 1"))
@@ -154,6 +170,8 @@ struct WindowPickerTests {
         checkSize()
         model.toggleWindow(ids[10])
         model.toggleWindow(ids[2])
+        checkSize()
+        model.toggleWindow(ids[14])
         checkSize()
         model.windowsLoading = true
         model.choices = []

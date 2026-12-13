@@ -47,6 +47,34 @@ struct AXWindow: MovableWindow, RestorableWindow, @unchecked Sendable {
         return result
     }
 
+    // Used only by an explicit Stage Manager recovery. Raising a specific
+    // AX handle is preferable to activating an app with an unknown main window.
+    func bringForward(number expected: CGWindowID, desktop: UInt64, cancelled: () -> Bool) -> Bool {
+        let owner = pid
+        guard let app = NSRunningApplication(processIdentifier: owner), app.activationPolicy == .regular,
+              !app.isHidden, !app.isTerminated else { return false }
+        func valid() -> Bool {
+            !cancelled() && number == expected && isOrdinary && !isMinimized &&
+            DesktopSpaces.current()?.matches(expected, desktop: desktop) == true && !cancelled()
+        }
+        guard valid() else { return false }
+        let raised = AXUIElementPerformAction(item, kAXRaiseAction as CFString) == .success
+        guard valid() else { return false }
+        if attribute(item, kAXMainAttribute) as? Bool != true && editable(item, kAXMainAttribute) {
+            _ = AXUIElementSetAttributeValue(item, kAXMainAttribute as CFString, kCFBooleanTrue)
+        }
+        // Don't let per-app activation choose a different window, possibly
+        // on a different Space. A failed request is verified by observation too.
+        let focused = Self.focused(pid: owner)
+        guard focused == self || (focused == nil && attribute(item, kAXMainAttribute) as? Bool == true),
+              valid() else { return raised }
+        let application = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(application, 0.25)
+        let brought = AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString,
+                                                   kCFBooleanTrue) == .success
+        return raised || brought
+    }
+
     var pickerTitle: String {
         let title = attribute(item, kAXTitleAttribute) as? String ?? ""
         return String(title.prefix(512)).split(whereSeparator: { $0.isNewline })

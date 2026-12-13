@@ -10,8 +10,16 @@ struct StageSnapshot {
 enum StageFailure: Error {
     case unavailable, mixedGroup, changed, blocked, timeout, cancelled
 
+    case noAnchor, unverifiedSpace, otherSpace, focusFailed, returnFailed, notRecent
+
     var detail: String {
         switch self {
+        case .noAnchor: return "请把要作主窗的已选窗口切到前台，再点排列。"
+        case .unverifiedSpace: return "无法核实同一桌面。请先切到此窗口，再切回主窗并刷新。"
+        case .otherSpace: return "窗口位于其他桌面。请手动移到主窗所在的桌面，再点排列。"
+        case .focusFailed: return "未能调出这个窗口。请先打开它，再切回主窗并刷新。"
+        case .returnFailed: return "未能确认原窗口组。请切回主窗并刷新后重试。"
+        case .notRecent: return "侧边栏未列出此窗口。请先打开它，再切回主窗并刷新。"
         case .unavailable: return "无法确认全部窗口。请把目标缩略图拖到当前桌面后重试。"
         case .mixedGroup: return "缩略图中有未选窗口。请先单独拖出要排列的窗口。"
         case .changed: return "窗口组发生变化，已停止。请刷新列表后重试。"

@@ -9,9 +9,17 @@ struct WindowPicker: View {
 
     private let hiddenNotice = "恢复隐藏应用时，同一应用的其他窗口也可能显示"
     private let stageNotice = "仅在手动排列时尝试将台前调度窗口加入当前组"
+    private let recoveryNotice = "仅点击「排列选中窗口」时，才会尝试短暂切到该窗口再返回"
 
     private func showsStageBadge(_ window: WindowChoice) -> Bool {
         window.isStaged && !window.isHidden && !window.isMinimized
+    }
+
+    private func notice(for window: WindowChoice) -> String {
+        if window.isHidden { return hiddenNotice }
+        if showsStageBadge(window) { return stageNotice }
+        if window.canRecover { return recoveryNotice }
+        return ""
     }
 
     var body: some View {
@@ -82,17 +90,18 @@ struct WindowPicker: View {
         let chosen = model.choices.filter { model.isChosen($0.id) }
         let count = chosen.count
         let total = model.choices.count
+        let recovering = chosen.contains(where: \.canRecover)
         return HStack(spacing: 9) {
             Text("已选 \(count) / \(total)").fixedSize()
                 .font(.system(size: 12, weight: .medium))
                 .monospacedDigit()
-            if chosen.contains(where: showsStageBadge) && model.windowError.isEmpty {
-                Text("仅手动排列时尝试加入当前组")
+            if (recovering || chosen.contains(where: showsStageBadge)) && model.windowError.isEmpty {
+                Text(recovering ? "点排列时会尝试短暂切换" : "仅手动排列时尝试加入当前组")
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .font(.system(size: 11))
                     .foregroundStyle(PaneTheme.accent)
-                    .help(stageNotice)
-                    .accessibilityLabel(stageNotice)
+                    .help(recovering ? recoveryNotice : stageNotice)
+                    .accessibilityLabel(recovering ? recoveryNotice : stageNotice)
             } else if model.selectionPending && count > 0 && model.windowError.isEmpty {
                 Text("点「排列选中窗口」生效")
                     .lineLimit(1).minimumScaleFactor(0.8)
@@ -199,7 +208,7 @@ struct WindowPicker: View {
         let chosen = model.isChosen(window.id)
         let description = [window.appName, window.title, window.status, window.display]
             .filter { !$0.isEmpty }.joined(separator: " · ")
-        let hint = window.isHidden ? hiddenNotice : (showsStageBadge(window) ? stageNotice : "")
+        let hint = notice(for: window)
         return Button {
             model.toggleWindow(window.id)
         } label: {

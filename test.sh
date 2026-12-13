@@ -11,7 +11,9 @@ xcrun swiftc "${flags[@]}" Sources/{Geometry,WindowPlan,WindowSelection}.swift T
 .build/selection-tests
 xcrun swiftc "${flags[@]}" Sources/{WindowSelection,WindowRestoration}.swift Tests/WindowRestorationTests.swift -o .build/restore-tests
 .build/restore-tests
-for name in StageGrouping CardStore CardGeometry; do
+xcrun swiftc "${flags[@]}" Sources/{StageGrouping,StageRecovery}.swift Tests/StageRecoveryTests.swift -o .build/recovery-tests
+.build/recovery-tests
+for name in StageGrouping DesktopSpaces CardStore CardGeometry; do
     xcrun swiftc "${flags[@]}" "Sources/${name}.swift" "Tests/${name}Tests.swift" -o ".build/${name}-tests"
     ".build/${name}-tests"
 done

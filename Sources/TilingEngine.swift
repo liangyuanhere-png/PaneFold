@@ -5,11 +5,23 @@ struct TilingRequest {
         let windows: Set<AXWindow>
         let current: Set<AXWindow>
         let staged: Bool
+        let anchor: AXWindow?
+        let names: [AXWindow: String]
 
-        init(_ choices: [WindowChoice]) {
+        init(_ choices: [WindowChoice], front: pid_t? = nil) {
             windows = Set(choices.map(\.id))
             current = Set(choices.filter(\.isOnScreen).map(\.id))
             staged = choices.contains(where: \.isStaged)
+            let foreground = choices.filter(\.isOnScreen)
+            anchor = (foreground.first { $0.id.pid == front } ?? foreground.first)?.id
+            // Keep titles scoped to the picker. An app name plus the position
+            // in the selection is sufficient for an actionable failure.
+            let counts = Dictionary(grouping: choices, by: \.appName)
+            names = Dictionary(uniqueKeysWithValues: choices.enumerated().map { index, choice in
+                let name = (counts[choice.appName]?.count ?? 0) > 1
+                    ? "\(choice.appName)（第 \(index + 1) 项）" : choice.appName
+                return (choice.id, name)
+            })
         }
     }
 
@@ -37,8 +49,9 @@ struct TilingReport: Error {
         Self(status: "所选窗口已变化", detail: "请刷新窗口列表并核对勾选后重试。", requiresRetry: true)
     }
 
-    static func stageFailure(_ error: StageFailure) -> Self {
-        Self(status: "台前调度未完成排列", detail: error.detail, requiresRetry: true)
+    static func stageFailure(_ error: StageFailure, name: String? = nil) -> Self {
+        let subject = name.map { "「\($0)」" } ?? ""
+        return Self(status: "台前调度未完成排列", detail: subject + error.detail, requiresRetry: true)
     }
 }
 
@@ -117,27 +130,22 @@ final class TilingEngine: @unchecked Sendable {
         var candidates = visible(waitFor: waiting)
         let missing = picked.subtracting(candidates.map(\.0))
         guard !cancelled() else { return .failure(.stale) }
-        if pick.staged || !missing.isEmpty {
-            let strip = StageStrip.read(cancelled: cancelled)
-            let inStrip = missing.contains { window in
-                guard let number = window.number else { return false }
-                return strip?.numbers.contains(number) == true
+        let hasStrip = !missing.isEmpty && StageStrip.read(cancelled: cancelled)?.buttons.isEmpty == false
+        if pick.staged || hasStrip {
+            if let (failure, window) = StageStrip.join(pick, pids: request.pids,
+                                                       screens: request.displays.map(\.bounds), cancelled: cancelled) {
+                return .failure(.stageFailure(failure, name: window.flatMap { pick.names[$0] }))
             }
-            if pick.staged || inStrip {
-                if let failure = StageStrip.join(picked, current: pick.current, pids: request.pids,
-                                                 screens: request.displays.map(\.bounds), cancelled: cancelled) {
-                    return .failure(.stageFailure(failure))
-                }
-                candidates = visible(waitFor: picked)
-            }
+            candidates = visible(waitFor: picked)
         }
         let unavailable = picked.subtracting(candidates.map(\.0))
         guard unavailable.isEmpty else {
             let detail = unavailable.contains(where: { !$0.tileable })
                 ? "请检查窗口是否已展开并允许移动和缩放，再点排列。"
                 : "请将窗口放在同一桌面。使用台前调度时，请先让目标缩略图出现在侧边栏。"
+            let names = unavailable.compactMap { pick.names[$0] }.sorted().joined(separator: "、")
             return .failure(TilingReport(status: "\(unavailable.count) 个窗口尚未就绪",
-                                         detail: detail, requiresRetry: true))
+                                         detail: "「\(names)」" + detail, requiresRetry: true))
         }
         // Joining a stage often changes focus. Preserve the original main
         // window on the first arrangement, and prior tiling order thereafter.

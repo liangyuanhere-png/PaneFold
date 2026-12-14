@@ -1,0 +1,16 @@
+<Project DefaultTargets="Package">
+  <PropertyGroup>
+    <Stage>$(MSBuildThisFileDirectory)App/obj/package-$([System.Guid]::NewGuid())</Stage>
+    <ArchivePath>$(MSBuildThisFileDirectory)dist/PaneFold-win-x64.zip</ArchivePath>
+  </PropertyGroup>
+  <Target Name="Package">
+    <Exec Command="dotnet run --project Tests/PaneFold.Tests.csproj -c Release" />
+    <Exec Command="dotnet publish App/PaneFold.csproj -c Release -p:DebugType=None -o &quot;$(Stage)/PaneFold&quot;" />
+    <Error Condition="!Exists('$(Stage)/PaneFold/PaneFold.exe') or !Exists('$(Stage)/PaneFold/ocr/tesseract.exe') or !Exists('$(Stage)/PaneFold/ocr/tessdata/chi_sim.traineddata') or !Exists('$(Stage)/PaneFold/ocr/tessdata/chi_tra.traineddata') or !Exists('$(Stage)/PaneFold/ocr/tessdata/eng.traineddata')" Text="Incomplete PaneFold package" />
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))" Command="&quot;$(Stage)/PaneFold/PaneFold.exe&quot; --self-test" />
+    <MakeDir Directories="dist" />
+    <ZipDirectory SourceDirectory="$(Stage)" DestinationFile="$(ArchivePath)" Overwrite="true" />
+    <RemoveDir Directories="$(Stage)" />
+    <Message Importance="high" Text="$(ArchivePath)" />
+  </Target>
+</Project>

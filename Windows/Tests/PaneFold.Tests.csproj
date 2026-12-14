@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/PaneFold.Core.csproj" />
+    <Compile Include="../App/Cards/CardGeometry.cs" Link="Cards/CardGeometry.cs" />
+    <Compile Include="../App/Cards/CardStore.cs" Link="Cards/CardStore.cs" />
+  </ItemGroup>
+</Project>

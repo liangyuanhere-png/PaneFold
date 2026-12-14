@@ -1,6 +1,10 @@
 # PaneFold · 窗格
 
-桌面窗口自动补位，参考资料随手贴在屏幕边缘。PaneFold 在 macOS 菜单栏提供窗口平铺、区域截图、文字识别和悬浮便笺。深空蓝与冰白界面跟随系统外观切换。
+桌面窗口自动补位，参考资料随手贴在屏幕边缘。PaneFold 在 macOS 菜单栏和 Windows 系统托盘提供多屏窗口平铺、区域截图、文字识别和悬浮便笺。深空蓝与冰白界面跟随系统外观切换。
+
+**[Windows 版使用与构建说明](Windows/README.md)** · 面向 Windows 11 x64，提供免安装压缩包，支持多屏独立排列、混合缩放和跨屏框选。Windows 源码和测试在 [Windows/](Windows/)。
+
+## macOS 版
 
 支持 macOS 15 及以上版本，兼容 Apple Silicon 和 Intel。采用 Swift、SwiftUI、AppKit 和 Vision，所有功能在本地运行。
 

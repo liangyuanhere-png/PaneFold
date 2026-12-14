@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <!-- WPF owns startup. Set PerMonitorV2 before any HWND is created through
+         the process manifest. There is no WinForms ApplicationConfiguration. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>PaneFold.ico</ApplicationIcon>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <SatelliteResourceLanguages>zh-Hans;zh-Hant;en</SatelliteResourceLanguages>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/PaneFold.Core.csproj" />
+    <Resource Include="PaneFold.ico" />
+    <Content Include="../../LICENSE" CopyToOutputDirectory="PreserveNewest" Link="LICENSE.txt" />
+    <Content Include="../README.md" CopyToOutputDirectory="PreserveNewest" Link="README.md" />
+  </ItemGroup>
+  <Import Project="OcrAssets.targets" />
+  <Target Name="IncludeRuntimeNotices" AfterTargets="Publish">
+    <ItemGroup>
+      <RuntimeNotice Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE*;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES*"
+                     Condition="'%(ResolvedRuntimePack.FrameworkName)' != 'Microsoft.AspNetCore.App'">
+        <Framework>%(ResolvedRuntimePack.FrameworkName)</Framework>
+      </RuntimeNotice>
+    </ItemGroup>
+    <Copy SourceFiles="@(RuntimeNotice)" DestinationFolder="$(PublishDir)/licenses/%(RuntimeNotice.Framework)" />
+  </Target>
+</Project>

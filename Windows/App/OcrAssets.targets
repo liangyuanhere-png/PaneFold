@@ -1,0 +1,17 @@
+<Project>
+  <!-- Only the CLI, its native DLLs and offline models are needed. No managed
+       wrapper or other architectures in the app. Keep the OCR process isolated. -->
+  <ItemGroup>
+    <PackageDownload Include="TesseractOCR" Version="[5.5.8]" />
+    <PackageDownload Include="TesseractOCR.Languages.ChineseSimplified;TesseractOCR.Languages.ChineseTraditional;TesseractOCR.Languages.English" Version="[1.0.0]" />
+    <PackageDownload Include="NtvLibs.MSVCP.msvcp140.runtime.win-x64;NtvLibs.MSVCP.vcruntime140.runtime.win-x64;NtvLibs.MSVCP.vcruntime140_1.runtime.win-x64" Version="[14.52.37029]" />
+  </ItemGroup>
+  <PropertyGroup>
+    <OcrRoot>$(NuGetPackageRoot)/tesseractocr/5.5.8</OcrRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(OcrRoot)/runtimes/win-x64/native/*;$(NuGetPackageRoot)/ntvlibs.msvcp.msvcp140.runtime.win-x64/14.52.37029/runtimes/win-x64/native/msvcp140.dll;$(NuGetPackageRoot)/ntvlibs.msvcp.vcruntime140.runtime.win-x64/14.52.37029/runtimes/win-x64/native/vcruntime140.dll;$(NuGetPackageRoot)/ntvlibs.msvcp.vcruntime140_1.runtime.win-x64/14.52.37029/runtimes/win-x64/native/vcruntime140_1.dll" Link="ocr/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(NuGetPackageRoot)/tesseractocr.languages.chinesesimplified/1.0.0/tessdata/chi_sim.traineddata;$(NuGetPackageRoot)/tesseractocr.languages.chinesetraditional/1.0.0/tessdata/chi_tra.traineddata;$(NuGetPackageRoot)/tesseractocr.languages.english/1.0.0/tessdata/eng.traineddata" Link="ocr/tessdata/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(OcrRoot)/native-licenses/*.txt;$(NuGetPackageRoot)/ntvlibs.msvcp.msvcp140.runtime.win-x64/14.52.37029/*.txt" Link="ocr/licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

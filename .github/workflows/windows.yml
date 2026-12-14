@@ -1,0 +1,165 @@
+name: Windows build and release
+
+on:
+  push:
+    branches: [main]
+    paths: ['Windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Request a production signature and publish after approval
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.prepare.outputs.version }}
+      artifact: ${{ steps.unsigned.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - name: Run tests, publish x64 and test WPF, display discovery and OCR
+        working-directory: Windows
+        run: dotnet msbuild Build.proj -nologo -v:normal
+      - name: Check version and select only PaneFold binaries
+        id: prepare
+        run: ./Windows/Signing/Prepare.ps1 -Archive Windows/dist/PaneFold-win-x64.zip -Work unsigned
+      - name: Confirm that unsigned binaries cannot pass release verification
+        run: |
+          try {
+            ./Windows/Signing/Prepare.ps1 -Archive Windows/dist/PaneFold-win-x64.zip -Work negative-test -Signed unsigned/to-sign
+            throw 'Unsigned binaries passed verification'
+          } catch {
+            if ($_.Exception.Message -notlike 'Missing or untrusted timestamped*') { throw }
+            Write-Host 'Rejected unsigned binaries as expected.'
+          }
+      - name: Upload only the three first-party files for SignPath
+        id: unsigned
+        if: github.ref == 'refs/heads/main' && inputs.publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: panefold-signing-input
+          path: unsigned/to-sign/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Preserve the complete package for reassembly
+        if: github.ref == 'refs/heads/main' && inputs.publish
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-package
+          path: Windows/dist/PaneFold-win-x64.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Require a configured signing project
+        env:
+          READY: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' && vars.SIGNPATH_SIGNING_POLICY_SLUG != '' && vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG != '' }}
+        run: |
+          if ($env:READY -ne 'true') { throw 'Complete the SignPath setup in Windows/Signing/README.md first.' }
+      - name: Request SignPath approval
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact }}
+          parameters: |
+            version: ${{ toJSON(needs.build.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-binaries
+          path: signed/
+          if-no-files-found: error
+          retention-days: 3
+
+  verify:
+    needs: sign
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-package
+          path: package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-binaries
+          path: signed
+      - name: Verify Authenticode signatures, reassemble and test
+        run: ./Windows/Signing/Prepare.ps1 -Archive package/PaneFold-win-x64.zip -Signed signed -Work verified
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-package
+          path: verified/PaneFold-win-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: panefold-windows-release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-package
+      - name: Create a new release at the reviewed commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-preview\.[0-9]+)?$ ]]
+          tag="windows-v$VERSION"
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo "Tag already exists. Choose a new version." >&2
+            exit 1
+          fi
+          zip=PaneFold-win-x64.zip
+          sha256sum "$zip" > "$zip.sha256"
+          args=()
+          if [[ "$VERSION" == *-preview.* ]]; then args+=(--prerelease); fi
+          cat > notes.md <<NOTES
+          Windows x64 · 多屏独立排版、截图、文字识别和悬浮便笺。请完整解压并打开 PaneFold.exe。
+
+          PaneFold 主程序及两个自有 DLL 已签名。第三方 OCR 引擎使用上游原件，智能应用控制仍可能阻止文字识别。
+
+          [使用说明](https://github.com/$GH_REPO/blob/$GITHUB_SHA/Windows/README.md) · [Code signing policy](https://github.com/$GH_REPO/blob/$GITHUB_SHA/Windows/Signing/README.md)
+          NOTES
+          gh release create "$tag" "$zip" "$zip.sha256" --target "$GITHUB_SHA" \
+            --title "PaneFold for Windows $VERSION (x64)" --notes-file notes.md "${args[@]}"

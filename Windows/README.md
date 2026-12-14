@@ -1,6 +1,8 @@
 # PaneFold · Windows 版
 
-面向 Windows 11 x64，兼顾 Windows 10 22H2 x64。把 `PaneFold-win-x64.zip` 完整解压到固定位置，打开文件夹里的 **PaneFold.exe**。请保留旁边的 DLL 和 `ocr` 子目录。压缩包内含 .NET 10 桌面运行时和离线文字识别模型。当前为未签名的本地构建，首次运行时 Windows 可能会提示未知发布者。
+面向 Windows 11 x64，兼顾 Windows 10 22H2 x64。把 `PaneFold-win-x64.zip` 完整解压到固定位置，打开文件夹里的 **PaneFold.exe**。请保留旁边的 DLL 和 `ocr` 子目录。压缩包内含 .NET 10 桌面运行时和离线文字识别模型。
+
+首个预览版 `1.0.0-preview.1` 和本地自行构建的版本未签名，Windows 智能应用控制可能阻止启动。发行版的签名范围见 [Code signing policy](https://github.com/liangyuanhere-png/PaneFold/blob/main/Windows/Signing/README.md)。请保留系统防护。
 
 ## 第一次使用
 
@@ -36,6 +38,10 @@
 ## 本地数据
 
 偏好和排除项保存在 `%LOCALAPPDATA%\PaneFold\settings.json`。浮笺及原图保存在同目录的 `Cards` 文件夹中，按卡片分开存为 JSON 和 PNG，未另行加密。截图和识别只在主动使用时进行。窗口标题只用于指定窗口列表，标题和勾选记录不写入磁盘。应用无需连接网络。
+
+## 卸载
+
+如果开启过「登录时启动」，先在设置中关闭。点面板里的「退出」，然后删除解压出来的程序目录。浮笺和设置仍保留在 `%LOCALAPPDATA%\PaneFold`。如需一并清除，先导出有用的截图和文字，再删除该数据目录。
 
 ## 从源码构建与验证
 

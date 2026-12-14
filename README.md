@@ -4,6 +4,8 @@
 
 **[Windows 版使用与构建说明](Windows/README.md)** · 面向 Windows 11 x64，提供免安装压缩包，支持多屏独立排列、混合缩放和跨屏框选。Windows 源码和测试在 [Windows/](Windows/)。
 
+[Code signing policy](Windows/Signing/README.md) · Windows 首个预览版未签名，智能应用控制可能阻止启动。
+
 ## macOS 版
 
 支持 macOS 15 及以上版本，兼容 Apple Silicon 和 Intel。采用 Swift、SwiftUI、AppKit 和 Vision，所有功能在本地运行。
